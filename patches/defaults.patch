@@ -555,6 +555,662 @@ index a8f8232..9beb9b1 100644
      } catch (e) {
        if (token != _token) return;
        error = e;
+diff --git a/lib/data/catalog/franchise.dart b/lib/data/catalog/franchise.dart
+new file mode 100644
+index 0000000..29cbed3
+--- /dev/null
++++ b/lib/data/catalog/franchise.dart
+@@ -0,0 +1,472 @@
++import 'tmdb.dart';
++
++/// A resolved film franchise: display name and every installment in release order.
++class Franchise {
++  const Franchise({required this.name, required this.items});
++
++  final String name;
++  final List<Media> items;
++}
++
++class FranchiseCollectionData {
++  const FranchiseCollectionData({required this.id, required this.name, required this.parts});
++
++  final int id;
++  final String name;
++  final List<Media> parts;
++}
++
++/// Pluggable data source for [FranchiseResolver] (defaults to live [Tmdb] endpoints).
++class FranchiseSource {
++  const FranchiseSource({
++    required this.fetchCollection,
++    required this.searchCollections,
++    required this.searchMovies,
++    required this.lookupMovieCollection,
++  });
++
++  final Future<FranchiseCollectionData?> Function(int id) fetchCollection;
++  final Future<List<MediaCollection>> Function(String query) searchCollections;
++  final Future<List<Media>> Function(String query) searchMovies;
++  final Future<MediaCollection?> Function(int movieId) lookupMovieCollection;
++
++  static final live = FranchiseSource(
++    fetchCollection: _fetchCollection,
++    searchCollections: _searchCollections,
++    searchMovies: _searchMovies,
++    lookupMovieCollection: _lookupMovieCollection,
++  );
++
++  static Future<FranchiseCollectionData?> _fetchCollection(int id) async {
++    try {
++      final json = await Tmdb.get('/collection/$id');
++      final parts = ((json['parts'] as List?) ?? const [])
++          .cast<Map<String, dynamic>>()
++          .map((p) => Media.fromJson(p, tv: false))
++          .toList();
++      return FranchiseCollectionData(
++        id: (json['id'] as int?) ?? id,
++        name: (json['name'] as String?) ?? '',
++        parts: parts,
++      );
++    } catch (_) {
++      return null;
++    }
++  }
++
++  static Future<List<MediaCollection>> _searchCollections(String query) async {
++    try {
++      final json = await Tmdb.get('/search/collection', {'query': query, 'include_adult': 'false'});
++      return ((json['results'] as List?) ?? const [])
++          .cast<Map<String, dynamic>>()
++          .where((c) => c['id'] is int && (c['name'] as String?)?.isNotEmpty == true)
++          .map(MediaCollection.fromJson)
++          .toList();
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  static Future<List<Media>> _searchMovies(String query) async {
++    try {
++      return await Tmdb.search(query, tv: false);
++    } catch (_) {
++      return const [];
++    }
++  }
++
++  static Future<MediaCollection?> _lookupMovieCollection(int movieId) async {
++    try {
++      final json = await Tmdb.get('/movie/$movieId');
++      final col = json['belongs_to_collection'];
++      if (col is Map && col['id'] is int) {
++        return MediaCollection.fromJson(col.cast<String, dynamic>());
++      }
++      return null;
++    } catch (_) {
++      return null;
++    }
++  }
++}
++
++/// Resolves a movie's full franchise (core collection, related/reboot collections, standalone
++/// reboots, and crossovers) sorted in release order.
++class FranchiseResolver {
++  static const _documentaryGenreId = 99;
++  static const _tvMovieGenreId = 10770;
++
++  static final _trailingQualifiers = RegExp(
++    r'\s*(?:\([^)]*\)\s*)*'
++    r'(?:collection|film\s+series|movie\s+series|series|anthology|trilogy|quadrilogy|saga|movies|films)\s*$',
++    caseSensitive: false,
++  );
++  static final _trailingParens = RegExp(r'\s*\([^)]*\)\s*$');
++  static final _leadingArticle = RegExp(r'^(?:the|a|an)\s+', caseSensitive: false);
++  static final _vsPattern = RegExp(r'\b(?:vs\.?|versus)\b', caseSensitive: false);
++
++  static const _genericWords = <String>{
++    'about', 'after', 'again', 'alive', 'among', 'another', 'attack', 'awakening', 'awakens',
++    'back', 'battle', 'before', 'begin', 'beginning', 'begins', 'beyond', 'black', 'blood',
++    'born', 'break', 'burn', 'chapter', 'child', 'children', 'chronicle', 'chronicles', 'city',
++    'club', 'collection', 'comes', 'coming', 'curse', 'dark', 'darkness', 'dawn', 'days',
++    'dead', 'death', 'deep', 'demon', 'destiny', 'devil', 'doom', 'down', 'dream', 'dreams',
++    'earth', 'edition', 'endgame', 'ends', 'episode', 'escape', 'eternal', 'evil', 'fall',
++    'fallen', 'falls', 'family', 'fast', 'fate', 'fear', 'fifth', 'fight', 'film', 'films',
++    'final', 'fire', 'first', 'force', 'forever', 'fourth', 'free', 'friday', 'from', 'furious',
++    'fury', 'future', 'game', 'games', 'genesis', 'genisys', 'ghost', 'girl', 'goes', 'gold',
++    'good', 'great', 'hard', 'hell', 'here', 'high', 'home', 'homecoming', 'horror', 'hour',
++    'house', 'hunt', 'infinity', 'into', 'iron', 'island', 'judgment', 'kill', 'killer', 'kills',
++    'king', 'kingdom', 'lake', 'last', 'legacy', 'legend', 'life', 'light', 'little', 'live',
++    'lives', 'long', 'lost', 'love', 'magic', 'make', 'making', 'manhattan', 'mask', 'master',
++    'mission', 'monster', 'moon', 'more', 'movie', 'movies', 'murder', 'mystery', 'never',
++    'next', 'night', 'nightmare', 'nights', 'only', 'open', 'origin', 'original', 'origins',
++    'other', 'over', 'panic', 'part', 'past', 'planet', 'play', 'power', 'presents', 'queen',
++    'rage', 'real', 'reborn', 'redemption', 'reload', 'reloaded', 'remake', 'reboot',
++    'resurrection', 'return', 'returns', 'revenge', 'revolutions', 'rise', 'rises', 'rising',
++    'road', 'rock', 'room', 'rush', 'saga', 'salvation', 'second', 'secret', 'secrets', 'seed',
++    'series', 'seventh', 'shadow', 'shadows', 'silver', 'sixth', 'space', 'special', 'speed',
++    'star', 'steel', 'stone', 'story', 'street', 'strike', 'strikes', 'super', 'takes', 'terror',
++    'that', 'their', 'there', 'these', 'they', 'third', 'this', 'time', 'tomorrow', 'trilogy',
++    'true', 'under', 'ultra', 'until', 'vengeance', 'versus', 'volume', 'wars', 'water',
++    'what', 'when', 'where', 'which', 'while', 'white', 'wild', 'will', 'wind', 'with', 'woman',
++    'women', 'wonder', 'world', 'year', 'years', 'zero',
++  };
++
++  /// Strips TMDB collection suffixes ("Collection", "(Rob Zombie)", etc.) for display.
++  static String cleanFranchiseName(String raw) {
++    var s = raw.trim();
++    while (true) {
++      final next = s.replaceFirst(_trailingQualifiers, '').trim();
++      if (next == s || next.isEmpty) break;
++      s = next;
++    }
++    while (true) {
++      final next = s.replaceFirst(_trailingParens, '').trim();
++      if (next == s || next.isEmpty) break;
++      s = next;
++    }
++    return s.isEmpty ? raw.trim() : s;
++  }
++
++  /// Canonical key used for exact and whole-word franchise title matching.
++  static String normalizeKey(String raw) {
++    var s = cleanFranchiseName(raw).toLowerCase();
++    s = s.replaceAll('&', ' and ');
++    s = s.replaceAll(RegExp(r"['’]s\b"), '');
++    s = s.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
++    s = s.replaceFirst(_leadingArticle, '').trim();
++    return s;
++  }
++
++  /// Splits `"Freddy vs. Jason"` or `"Aliens vs Predator: Requiem"` into `['freddy', 'jason']`.
++  static List<String> extractVsSides(String title) {
++    final m = _vsPattern.firstMatch(title);
++    if (m == null) return const [];
++    final left = normalizeKey(title.substring(0, m.start));
++    var rightRaw = title.substring(m.end);
++    final colon = rightRaw.indexOf(':');
++    if (colon != -1) rightRaw = rightRaw.substring(0, colon);
++    final right = normalizeKey(rightRaw);
++    if (left.isEmpty || right.isEmpty) return const [];
++    return [left, right];
++  }
++
++  static bool _matchesSide(String side, String candidate) {
++    if (side == candidate) return true;
++    if (side.length >= 4 && candidate.length >= 4) {
++      if (side == '${candidate}s' || candidate == '${side}s') return true;
++    }
++    return false;
++  }
++
++  static bool _containsWholePhrase(String text, String phrase) {
++    if (phrase.isEmpty) return false;
++    final escaped = RegExp.escape(phrase);
++    return RegExp('(?:^| )$escaped(?: |\$)').hasMatch(text);
++  }
++
++  /// Finds distinctive character/sub-brand words appearing in 2+ collection parts outside [baseKey]
++  /// (e.g. `"jason"` across Friday the 13th parts, `"freddy"` across Nightmare on Elm Street).
++  static List<String> extractRecurringTokens(List<Media> parts, String baseKey) {
++    final baseWords = baseKey.split(' ').where((w) => w.isNotEmpty).toSet();
++    final counts = <String, int>{};
++    for (final p in parts) {
++      final words = normalizeKey(p.title).split(' ').toSet();
++      for (final w in words) {
++        if (w.length < 4 || baseWords.contains(w) || _genericWords.contains(w)) continue;
++        if (RegExp(r'^\d+$').hasMatch(w)) continue;
++        counts[w] = (counts[w] ?? 0) + 1;
++      }
++    }
++    final ranked = [
++      for (final e in counts.entries)
++        if (e.value >= 2) e,
++    ]..sort((a, b) {
++        final cmp = b.value.compareTo(a.value);
++        return cmp != 0 ? cmp : a.key.compareTo(b.key);
++      });
++    return [for (final e in ranked.take(2)) e.key];
++  }
++
++  static Set<int> _coreGenres(Iterable<Media> items) => {
++        for (final m in items)
++          for (final g in m.genreIds)
++            if (g != _documentaryGenreId && g != _tvMovieGenreId) g,
++      };
++
++  static bool _sharesCoreGenre(Iterable<int> genres, Set<int> core) {
++    if (core.isEmpty) return true;
++    final clean = [for (final g in genres) if (g != _documentaryGenreId && g != _tvMovieGenreId) g];
++    if (clean.isEmpty) return true;
++    return clean.any(core.contains);
++  }
++
++  static bool _isRelatedCollection(MediaCollection candidate, String baseKey) {
++    final candKey = normalizeKey(candidate.name);
++    if (candKey.isEmpty || baseKey.isEmpty) return false;
++    if (candKey == baseKey) return true;
++    final sides = extractVsSides(candidate.name);
++    if (sides.any((s) => _matchesSide(s, baseKey))) return true;
++    if (baseKey.length >= 5 || baseKey.contains(' ')) {
++      return _containsWholePhrase(candKey, baseKey);
++    }
++    return false;
++  }
++
++  static bool _passesVoteThreshold(Media m, int minVotes) {
++    if (m.voteCount >= minVotes) return true;
++    final y = int.tryParse(m.year ?? '');
++    return y != null && y >= DateTime.now().year;
++  }
++
++  static bool _isStandaloneInstallment(Media candidate, String baseKey, Set<int> coreGenres) {
++    if (candidate.posterPath == null) return false;
++    if (candidate.genreIds.contains(_documentaryGenreId)) return false;
++    if (!_passesVoteThreshold(candidate, 25)) return false;
++    if (!_sharesCoreGenre(candidate.genreIds, coreGenres)) return false;
++    final candKey = normalizeKey(candidate.title);
++    if (candKey == baseKey) return true;
++    if ((baseKey.length >= 5 || baseKey.contains(' ')) && candKey.startsWith('$baseKey ')) {
++      return true;
++    }
++    return false;
++  }
++
++  static bool _isCrossoverInstallment(
++    Media candidate, {
++    required String baseKey,
++    required Set<String> recurringTokens,
++    required Set<String> keywordHeads,
++    required Set<int> coreGenres,
++  }) {
++    if (candidate.posterPath == null) return false;
++    if (candidate.genreIds.contains(_documentaryGenreId)) return false;
++    if (!_passesVoteThreshold(candidate, 50)) return false;
++    if (!_sharesCoreGenre(candidate.genreIds, coreGenres)) return false;
++    final sides = extractVsSides(candidate.title);
++    if (sides.length < 2) return false;
++    for (final side in sides) {
++      if (_matchesSide(side, baseKey)) return true;
++      if (recurringTokens.any((t) => _matchesSide(side, t))) return true;
++      if (side.length >= 5 && keywordHeads.any((k) => _matchesSide(side, k))) return true;
++    }
++    return false;
++  }
++
++  static List<Media> sortReleaseOrder(Iterable<Media> items) {
++    final list = items.toList();
++    list.sort((a, b) {
++      final ad = a.date.trim();
++      final bd = b.date.trim();
++      if (ad.isEmpty != bd.isEmpty) return ad.isEmpty ? 1 : -1;
++      if (ad.isNotEmpty) {
++        final cmp = ad.compareTo(bd);
++        if (cmp != 0) return cmp;
++      }
++      final titleCmp = a.title.toLowerCase().compareTo(b.title.toLowerCase());
++      return titleCmp != 0 ? titleCmp : a.id.compareTo(b.id);
++    });
++    return list;
++  }
++
++  static void _mergeItem(Map<int, Media> map, Media item) {
++    final existing = map[item.id];
++    if (existing == null) {
++      map[item.id] = item;
++      return;
++    }
++    // Prefer the entry with more complete metadata (date, poster, votes).
++    final existingScore = (existing.date.isNotEmpty ? 4 : 0) +
++        (existing.posterPath != null ? 2 : 0) +
++        (existing.voteCount > 0 ? 1 : 0);
++    final nextScore =
++        (item.date.isNotEmpty ? 4 : 0) + (item.posterPath != null ? 2 : 0) + (item.voteCount > 0 ? 1 : 0);
++    if (nextScore > existingScore) map[item.id] = item;
++  }
++
++  static Future<Franchise?> resolve(MediaDetails details, {FranchiseSource? source}) async {
++    if (details.media.isTv || details.media.anime || details.media.isAddon || details.parts.isNotEmpty) {
++      return null;
++    }
++    final api = source ?? FranchiseSource.live;
++    final media = details.media;
++    final byId = <int, Media>{};
++    final loadedCollectionIds = <int>{};
++    final movieCoreGenres = _coreGenres([media]);
++
++    FranchiseCollectionData? primary;
++    final directCol = details.collection;
++    if (directCol != null) {
++      primary = await api.fetchCollection(directCol.id);
++      if (primary != null) loadedCollectionIds.add(primary.id);
++    }
++
++    // Standalone reboot (e.g. Friday the 13th 2009) with belongs_to_collection == null.
++    if (primary == null) {
++      final titleKey = normalizeKey(media.title);
++      if (titleKey.isNotEmpty) {
++        final foundCols = await api.searchCollections(cleanFranchiseName(media.title));
++        for (final col in foundCols) {
++          final colKey = normalizeKey(col.name);
++          final exact = colKey == titleKey;
++          final prefix = (colKey.length >= 5 || colKey.contains(' ')) && titleKey.startsWith('$colKey ');
++          if (!exact && !prefix) continue;
++          final fetched = await api.fetchCollection(col.id);
++          if (fetched == null || fetched.parts.isEmpty) continue;
++          if (!_sharesCoreGenre(media.genreIds, _coreGenres(fetched.parts))) continue;
++          primary = fetched;
++          loadedCollectionIds.add(fetched.id);
++          break;
++        }
++      }
++    }
++
++    // Standalone crossover (e.g. Freddy vs. Jason) with belongs_to_collection == null.
++    if (primary == null) {
++      final vsSides = extractVsSides(media.title);
++      if (vsSides.length >= 2) {
++        final connected = <FranchiseCollectionData>[];
++        final seenRecCols = <int>{};
++        final recCandidates = [
++          for (final r in details.recommendations)
++            if (!r.isTv && !r.genreIds.contains(_documentaryGenreId) && _sharesCoreGenre(r.genreIds, movieCoreGenres))
++              r,
++        ].take(5);
++        final lookups = await Future.wait([for (final r in recCandidates) api.lookupMovieCollection(r.id)]);
++        final toFetch = <int>[];
++        for (final col in lookups.nonNulls) {
++          if (seenRecCols.add(col.id)) toFetch.add(col.id);
++        }
++        final fetchedCols = await Future.wait([for (final id in toFetch.take(4)) api.fetchCollection(id)]);
++        for (final col in fetchedCols.nonNulls) {
++          final colKey = normalizeKey(col.name);
++          final tokens = extractRecurringTokens(col.parts, colKey);
++          final matches = vsSides.any((side) =>
++              _matchesSide(side, colKey) ||
++              tokens.any((t) => _matchesSide(side, t)) ||
++              col.parts.any((p) => _containsWholePhrase(normalizeKey(p.title), side)));
++          if (matches) {
++            connected.add(col);
++            loadedCollectionIds.add(col.id);
++          }
++        }
++        if (connected.isNotEmpty) {
++          for (final col in connected) {
++            for (final p in col.parts) {
++              _mergeItem(byId, p);
++            }
++          }
++          _mergeItem(byId, media);
++          final sorted = sortReleaseOrder(byId.values);
++          if (sorted.length < 2) return null;
++          final displayName = connected.length == 1
++              ? cleanFranchiseName(connected.first.name)
++              : connected.map((c) => cleanFranchiseName(c.name)).take(2).join(' & ');
++          return Franchise(name: displayName, items: sorted);
++        }
++      }
++      return null;
++    }
++
++    for (final p in primary.parts) {
++      _mergeItem(byId, p);
++    }
++    _mergeItem(byId, media);
++
++    final displayName = cleanFranchiseName(primary.name.isNotEmpty ? primary.name : (directCol?.name ?? media.title));
++    final baseKey = normalizeKey(displayName);
++    final coreGenres = _coreGenres(byId.values);
++    final recurringTokens = extractRecurringTokens(primary.parts, baseKey);
++    final keywordHeads = <String>{
++      for (final kw in details.keywords)
++        if (kw.name.trim().contains(' '))
++          normalizeKey(kw.name).split(' ').first
++    }..removeWhere((w) => w.length < 5 || _genericWords.contains(w));
++
++    // Fetch related collections, standalone reboots, and crossover candidates in parallel.
++    final crossoverQueries = <String>[
++      for (final token in recurringTokens) '$token vs',
++      if (recurringTokens.isEmpty && baseKey.length >= 5 && !baseKey.contains(' ')) '$baseKey vs',
++    ];
++
++    final relatedCollectionsFuture =
++        baseKey.isNotEmpty ? api.searchCollections(displayName) : Future.value(const <MediaCollection>[]);
++    final movieSearchFuture =
++        baseKey.isNotEmpty ? api.searchMovies(displayName) : Future.value(const <Media>[]);
++    final crossoverSearchFuture = crossoverQueries.isEmpty
++        ? Future.value(const <List<Media>>[])
++        : Future.wait([for (final q in crossoverQueries.take(2)) api.searchMovies(q)]);
++
++    final relatedCollections = await relatedCollectionsFuture;
++    final movieSearchResults = await movieSearchFuture;
++    final crossoverSearchLists = await crossoverSearchFuture;
++
++    // Fetch up to 4 related / reboot / crossover collections (e.g. Halloween Rob Zombie, AVP).
++    final extraCollectionIds = <int>[
++      for (final col in relatedCollections)
++        if (!loadedCollectionIds.contains(col.id) && _isRelatedCollection(col, baseKey)) col.id,
++    ].take(4);
++    if (extraCollectionIds.isNotEmpty) {
++      final extraCollections = await Future.wait([for (final id in extraCollectionIds) api.fetchCollection(id)]);
++      for (final col in extraCollections.nonNulls) {
++        if (col.parts.isEmpty) continue;
++        if (!_sharesCoreGenre(_coreGenres(col.parts), coreGenres)) continue;
++        for (final p in col.parts) {
++          if (!p.genreIds.contains(_documentaryGenreId)) _mergeItem(byId, p);
++        }
++      }
++    }
++
++    // Merge standalone reboots & missing installments (e.g. Friday the 13th 2009, Evil Dead Rise).
++    for (final m in movieSearchResults) {
++      if (byId.containsKey(m.id)) continue;
++      if (_isStandaloneInstallment(m, baseKey, coreGenres)) {
++        _mergeItem(byId, m);
++      }
++    }
++
++    // Merge crossovers from recommendations, similar, and targeted "vs" searches (e.g. Freddy vs. Jason).
++    final recurringSet = recurringTokens.toSet();
++    final crossoverPool = <Media>[
++      ...details.recommendations,
++      ...details.similar,
++      for (final list in crossoverSearchLists) ...list,
++    ];
++    for (final m in crossoverPool) {
++      if (byId.containsKey(m.id)) continue;
++      if (_isCrossoverInstallment(
++        m,
++        baseKey: baseKey,
++        recurringTokens: recurringSet,
++        keywordHeads: keywordHeads,
++        coreGenres: coreGenres,
++      )) {
++        _mergeItem(byId, m);
++      }
++    }
++
++    final sorted = sortReleaseOrder(byId.values);
++    if (sorted.length < 2) return null;
++    return Franchise(name: displayName, items: sorted);
++  }
++}
+diff --git a/lib/data/catalog/tmdb.dart b/lib/data/catalog/tmdb.dart
+index dfbef64..b8cf788 100644
+--- a/lib/data/catalog/tmdb.dart
++++ b/lib/data/catalog/tmdb.dart
+@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ import '../net.dart' show decodeJsonBytes;
+ import '../sources/addons.dart' show Addons;
++import 'franchise.dart';
+ import 'meta_addons.dart';
+ import 'tmdb_key.dart';
+ 
+@@ -214,7 +215,7 @@ class Tmdb {
+     final json = await _get('/${m.isTv ? 'tv' : 'movie'}/${m.id}', {
+       'append_to_response': m.isTv
+           ? 'credits,videos,recommendations,similar,content_ratings'
+-          : 'credits,videos,recommendations,similar,release_dates',
++          : 'credits,videos,recommendations,similar,release_dates,keywords',
+     });
+     return MediaDetails.fromJson(m, json);
+   }
+@@ -348,6 +349,35 @@ class HomeFeed {
+   // (an addon title's details are kept by MetaAddons, with the rest of what its addons said)
+   Future<MediaDetails> details(Media m) => m.isAddon ? MetaAddons.details(m) : _memo('details/${m.key}', () => Tmdb.details(m));
+ 
++  final _franchises = <String, Future<Franchise?>>{};
++
++  /// Resolves the complete film franchise (sequels, reboots, crossovers in release order) for a
++  /// movie, sharing cached results across installments in the same collection.
++  Future<Franchise?> franchise(MediaDetails d) {
++    if (d.media.isTv || d.media.anime || d.media.isAddon || d.parts.isNotEmpty) {
++      return Future.value();
++    }
++    final colKey = d.collection != null ? 'collection/${d.collection!.id}' : null;
++    final key = colKey ?? d.media.key;
++    final hit = colKey != null ? _franchises[colKey] : _franchises[d.media.key];
++    if (hit != null) return hit;
++    final future = FranchiseResolver.resolve(d).then((result) {
++      if (result != null && colKey != null) {
++        final resolved = Future<Franchise?>.value(result);
++        for (final item in result.items) {
++          _franchises.putIfAbsent(item.key, () => resolved);
++        }
++      }
++      return result;
++    }).catchError((Object _) {
++      _franchises.remove(key);
++      if (colKey == null) _franchises.remove(d.media.key);
++      return null;
++    });
++    _franchises[key] = future;
++    return future;
++  }
++
+   Future<List<Media>> because(Media m) => m.anime || m.isAddon ? Future.value(const []) : _memo(
+       'rec${m.isTv}${m.id}', () => Tmdb.list('/${m.isTv ? 'tv' : 'movie'}/${m.id}/recommendations', tv: m.isTv));
+ 
+@@ -454,6 +484,32 @@ class Video {
+   }
+ }
+ 
++class MediaCollection {
++  const MediaCollection(this.id, this.name, {this.posterPath, this.backdropPath});
++  final int id;
++  final String name;
++  final String? posterPath;
++  final String? backdropPath;
++
++  factory MediaCollection.fromJson(Map<String, dynamic> j) => MediaCollection(
++        j['id'] as int,
++        (j['name'] ?? '') as String,
++        posterPath: j['poster_path'] as String?,
++        backdropPath: j['backdrop_path'] as String?,
++      );
++}
++
++class MediaKeyword {
++  const MediaKeyword(this.id, this.name);
++  final int id;
++  final String name;
++
++  factory MediaKeyword.fromJson(Map<String, dynamic> j) => MediaKeyword(
++        j['id'] as int,
++        (j['name'] ?? '') as String,
++      );
++}
++
+ class MediaDetails {
+   const MediaDetails({
+     required this.media,
+@@ -478,7 +534,10 @@ class MediaDetails {
+     this.seasons = const [],
+     this.videos = const [],
+     this.recommendations = const [],
++    this.similar = const [],
+     this.parts = const [],
++    this.collection,
++    this.keywords = const [],
+   });
+ 
+   final Media media;
+@@ -505,11 +564,18 @@ class MediaDetails {
+   final List<Season> seasons;
+   final List<Video> videos;
+   final List<Media> recommendations;
++  final List<Media> similar;
+ 
+   /// A collection's films (from a metadata addon such as TMDB Collections), each a title of its
+   /// own. Empty for a film or a show.
+   final List<Media> parts;
+ 
++  /// TMDB movie collection metadata (`belongs_to_collection`), when present on a movie.
++  final MediaCollection? collection;
++
++  /// TMDB movie keywords, used to match franchise crossovers cleanly.
++  final List<MediaKeyword> keywords;
++
+   Video? get trailer => videos.firstOrNull;
+ 
+   factory MediaDetails.fromJson(Media base, Map<String, dynamic> j) {
+@@ -524,8 +590,26 @@ class MediaDetails {
+ 
+     List<Media> titles(Object? block) =>
+         maps(obj(block)['results']).map((r) => Media.fromJson(r, tv: tv)).where((m) => m.posterPath != null).toList();
++    final sim = titles(j['similar']);
+     var recs = titles(j['recommendations']);
+-    if (recs.isEmpty) recs = titles(j['similar']);
++    if (recs.isEmpty) recs = sim;
++
++    final rawDate = ((tv ? j['first_air_date'] : j['release_date']) ?? '') as String;
++    final date = rawDate.isNotEmpty ? rawDate : base.date;
++    final year = date.length >= 4 ? date.substring(0, 4) : base.year;
++    final genreIds = base.genreIds.isNotEmpty
++        ? base.genreIds
++        : maps(j['genres']).map((g) => g['id'] as int?).nonNulls.toList();
++    final colJson = j['belongs_to_collection'];
++    final collection = !tv && colJson is Map && colJson['id'] is int
++        ? MediaCollection.fromJson(colJson.cast<String, dynamic>())
++        : null;
++    final keywords = !tv
++        ? maps(obj(j['keywords'])['keywords'])
++            .where((k) => k['id'] is int && (k['name'] as String?)?.isNotEmpty == true)
++            .map(MediaKeyword.fromJson)
++            .toList()
++        : const <MediaKeyword>[];
+ 
+     String? certification;
+     if (tv) {
+@@ -565,13 +649,16 @@ class MediaDetails {
+         posterPath: (j['poster_path'] as String?) ?? base.posterPath,
+         backdropPath: (j['backdrop_path'] as String?) ?? base.backdropPath,
+         rating: (j['vote_average'] as num?)?.toDouble() ?? base.rating,
+-        year: base.year,
+-        genreIds: base.genreIds,
++        year: year,
++        genreIds: genreIds,
++        popularity: (j['popularity'] as num?)?.toDouble() ?? base.popularity,
++        voteCount: (j['vote_count'] as num?)?.toInt() ?? base.voteCount,
++        date: date,
+       ),
+       runtime: runtime == 0 ? null : runtime,
+       genres: names(j['genres']),
+       status: j['status'] as String?,
+-      released: DateTime.tryParse(((tv ? j['first_air_date'] : j['release_date']) ?? '') as String),
++      released: DateTime.tryParse(rawDate),
+       tagline: (j['tagline'] as String?)?.trim().isEmpty == true ? null : j['tagline'] as String?,
+       certification: certification,
+       directors: tv
+@@ -596,6 +683,9 @@ class MediaDetails {
+       seasons: maps(j['seasons']).where((s) => (s['season_number'] as int? ?? 0) > 0).map(Season.fromJson).toList(),
+       videos: videos.take(12).toList(),
+       recommendations: recs,
++      similar: sim,
++      collection: collection,
++      keywords: keywords,
+     );
+   }
+ }
 diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
 index ad30a57..a67dc06 100644
 --- a/lib/data/phone_edit/phone_settings.dart
@@ -852,7 +1508,7 @@ index 5329bed..d3da066 100644
          ),
        );
 diff --git a/lib/screens/details/details_page.dart b/lib/screens/details/details_page.dart
-index 30445cc..c8c720f 100644
+index 30445cc..707cf25 100644
 --- a/lib/screens/details/details_page.dart
 +++ b/lib/screens/details/details_page.dart
 @@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
@@ -863,7 +1519,7 @@ index 30445cc..c8c720f 100644
  import '../home/up_next.dart';
  import '../player/player_page.dart';
  
-@@ -18,6 +19,7 @@ import '../../core/theme.dart';
+@@ -18,9 +19,11 @@ import '../../core/theme.dart';
  import '../../core/lean.dart';
  import '../../core/tv_theme.dart';
  import '../../data/anime/anilist.dart';
@@ -871,6 +1527,212 @@ index 30445cc..c8c720f 100644
  import '../../data/playback/watch_progress.dart';
  import '../../data/app_settings.dart';
  import '../../data/catalog/discover.dart';
++import '../../data/catalog/franchise.dart';
+ import '../../data/catalog/meta_addons.dart';
+ import '../../data/catalog/tmdb.dart';
+ import '../../dpad/dpad_traversal.dart';
+@@ -52,6 +55,7 @@ class DetailsPage extends StatefulWidget {
+ class _DetailsPageState extends State<DetailsPage> {
+   final _scroll = ScrollController();
+   late Future<MediaDetails> _details = HomeFeed.instance.details(widget.media);
++  Franchise? _franchise;
+ 
+   /// Which section tab is open below the header (null = the first one).
+   String? _section;
+@@ -60,6 +64,25 @@ class _DetailsPageState extends State<DetailsPage> {
+   /// is sized so that block sits on the bottom edge of the first screen.
+   double? _blockH;
+ 
++  @override
++  void initState() {
++    super.initState();
++    _attachFranchise(_details);
++  }
++
++  void _attachFranchise(Future<MediaDetails> future) {
++    future.then((d) {
++      if (!mounted || _details != future) return;
++      if (d.media.isTv || d.media.anime || d.media.isAddon || d.parts.isNotEmpty) return;
++      HomeFeed.instance.franchise(d).then((f) {
++        if (!mounted || _details != future) return;
++        if (f != null && f.items.length >= 2) {
++          setState(() => _franchise = f);
++        }
++      });
++    }, onError: (_) {});
++  }
++
+   @override
+   void dispose() {
+     _scroll.dispose();
+@@ -115,7 +138,13 @@ class _DetailsPageState extends State<DetailsPage> {
+                         ),
+                         SizedBox(height: phone ? 28 : 34),
+                         if (snap.hasError)
+-                          _LoadError(onRetry: () => setState(() => _details = HomeFeed.instance.details(widget.media)))
++                          _LoadError(
++                            onRetry: () => setState(() {
++                              _franchise = null;
++                              _details = HomeFeed.instance.details(widget.media);
++                              _attachFranchise(_details);
++                            }),
++                          )
+                         else if (d == null)
+                           const _CastSkeleton()
+                         else
+@@ -227,6 +256,24 @@ class _DetailsPageState extends State<DetailsPage> {
+             itemBuilder: (_, v, _) => _VideoCard(video: v),
+           ),
+         ),
++      if (_franchise case final f? when f.items.length >= 2)
++        (
++          'Complete Franchise',
++          Shelf<Media>(
++            title: '${f.name} · ${count(f.items.length, 'film')} · Release order',
++            load: () async => f.items,
++            maxItems: 80,
++            itemWidth: posterW,
++            itemHeight: posterW * 1.5 + (tv ? TvCard.textHeight(context, subtitle: true) : CardName.height),
++            spacing: gap,
++            itemBuilder: (_, m, i) => _FranchisePosterCard(
++              media: m,
++              order: i + 1,
++              current: m.id == d.media.id,
++              heroTag: 'franchise/${d.media.key}/${m.key}',
++            ),
++          ),
++        ),
+       if (d.recommendations.isNotEmpty)
+         (
+           'More like this',
+@@ -1434,3 +1481,127 @@ class _LoadError extends StatelessWidget {
+     ),
+   );
+ }
++
++class _FranchisePosterCard extends StatelessWidget {
++  const _FranchisePosterCard({
++    required this.media,
++    required this.order,
++    required this.current,
++    required this.heroTag,
++  });
++
++  final Media media;
++  final int order;
++  final bool current;
++  final String heroTag;
++
++  @override
++  Widget build(BuildContext context) {
++    final detail = media.year ?? 'Upcoming';
++    void onTap() {
++      if (!current) openDetails(context, media, heroTag: heroTag);
++    }
++
++    return ValueListenableBuilder<List<WatchEntry>>(
++      valueListenable: WatchProgress.entries,
++      builder: (context, _, _) {
++        final watched = WatchProgress.isSeen(media);
++        Widget posterLayer({required bool hovered}) => Stack(
++              fit: StackFit.expand,
++              children: [
++                Hero(
++                  tag: heroTag,
++                  child: NetImage(
++                    url: media.poster(),
++                    fallback: Icons.movie_outlined,
++                  ),
++                ),
++                if (!hovered && !current)
++                  IgnorePointer(
++                    child: ColoredBox(color: Colors.black.withValues(alpha: .08)),
++                  ),
++                if (current)
++                  IgnorePointer(
++                    child: DecoratedBox(
++                      decoration: BoxDecoration(
++                        border: Border.all(color: VyseColors.accent, width: 2),
++                      ),
++                    ),
++                  ),
++                Positioned(
++                  top: 7,
++                  left: 7,
++                  child: Container(
++                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
++                    decoration: BoxDecoration(
++                      color: current ? VyseColors.accent : Colors.black.withValues(alpha: .72),
++                      borderRadius: BorderRadius.circular(5),
++                      border: current ? null : Border.all(color: Colors.white.withValues(alpha: .16)),
++                    ),
++                    child: Text(
++                      '#$order',
++                      style: TextStyle(
++                        fontSize: 11,
++                        height: 1.15,
++                        fontWeight: FontWeight.w800,
++                        color: current ? Colors.black : Colors.white,
++                      ),
++                    ),
++                  ),
++                ),
++                if (current)
++                  Positioned(
++                    top: 7,
++                    right: 7,
++                    child: Container(
++                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
++                      decoration: BoxDecoration(
++                        color: Colors.black.withValues(alpha: .78),
++                        borderRadius: BorderRadius.circular(5),
++                        border: Border.all(color: VyseColors.accent.withValues(alpha: .7)),
++                      ),
++                      child: Text(
++                        'Viewing',
++                        style: TextStyle(
++                          fontSize: 10,
++                          height: 1.15,
++                          fontWeight: FontWeight.w700,
++                          color: VyseColors.accent,
++                        ),
++                      ),
++                    ),
++                  )
++                else if (watched)
++                  Positioned(
++                    top: 7,
++                    right: 7,
++                    child: Container(
++                      padding: const EdgeInsets.all(2),
++                      decoration: BoxDecoration(
++                        color: Colors.black.withValues(alpha: .72),
++                        shape: BoxShape.circle,
++                      ),
++                      child: const Icon(Icons.check_circle_rounded, size: 15, color: watchedGreen),
++                    ),
++                  ),
++              ],
++            );
++
++        if (tvLook) {
++          return TvCard(
++            title: media.title,
++            subtitle: detail,
++            onTap: onTap,
++            image: posterLayer(hovered: false),
++          );
++        }
++        return OutlineCard(
++          label: '${media.title} ($detail)',
++          onTap: onTap,
++          below: CardName(title: media.title, detail: detail),
++          builder: (hovered) => posterLayer(hovered: hovered),
++        );
++      },
++    );
++  }
++}
 diff --git a/lib/screens/discover/discover_page.dart b/lib/screens/discover/discover_page.dart
 index ff67fe5..07079ef 100644
 --- a/lib/screens/discover/discover_page.dart
@@ -3891,10 +4753,10 @@ index e78770e..e4c0a25 100644
    final String title;
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..6f383d5
+index 0000000..0eeecba
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,1024 @@
+@@ -0,0 +1,1211 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
@@ -3902,6 +4764,8 @@ index 0000000..6f383d5
 +import 'package:vyse_tv/data/anime/anime_sources.dart';
 +import 'package:vyse_tv/data/app_settings.dart';
 +import 'package:vyse_tv/data/catalog/discover.dart';
++import 'package:vyse_tv/data/catalog/franchise.dart';
++import 'package:vyse_tv/data/catalog/tmdb.dart';
 +import 'package:vyse_tv/data/subtitles/subtitles.dart' as sub;
 +import 'package:vyse_tv/screens/player/player_chrome.dart';
 +import 'package:vyse_tv/screens/player/player_episodes.dart';
@@ -4916,6 +5780,191 @@ index 0000000..6f383d5
 +      expect(clean.genres, {'Action'});
 +      expect(clean.genresAnd, isEmpty);
 +      expect(clean.genresNot, {'Ecchi'});
++    });
++  });
++
++  group('Complete Franchise', () {
++    Media film(
++      int id,
++      String title,
++      String date, {
++      List<int> genres = const [27],
++      int votes = 1000,
++      String? poster = '/p.jpg',
++    }) =>
++        Media(
++          id: id,
++          title: title,
++          isTv: false,
++          posterPath: poster,
++          year: date.length >= 4 ? date.substring(0, 4) : null,
++          date: date,
++          genreIds: genres,
++          voteCount: votes,
++        );
++
++    test('MediaDetails.fromJson parses collection, keywords, date, and genreIds', () {
++      final base = const Media(id: 4488, title: 'Friday the 13th', isTv: false);
++      final d = MediaDetails.fromJson(base, {
++        'id': 4488,
++        'title': 'Friday the 13th',
++        'release_date': '1980-05-09',
++        'genres': [
++          {'id': 27, 'name': 'Horror'},
++        ],
++        'belongs_to_collection': {
++          'id': 9735,
++          'name': 'Friday the 13th Collection',
++          'poster_path': '/col.jpg',
++        },
++        'keywords': {
++          'keywords': [
++            {'id': 1, 'name': 'jason voorhees'},
++            {'id': 2, 'name': 'slasher'},
++          ],
++        },
++      });
++      expect(d.collection?.id, 9735);
++      expect(d.collection?.name, 'Friday the 13th Collection');
++      expect(d.keywords.map((k) => k.name), ['jason voorhees', 'slasher']);
++      expect(d.media.date, '1980-05-09');
++      expect(d.media.year, '1980');
++      expect(d.media.genreIds, [27]);
++    });
++
++    test('resolves Friday the 13th core collection, 2009 reboot, and Freddy vs. Jason in release order', () async {
++      final f1 = film(4488, 'Friday the 13th', '1980-05-09');
++      final f2 = film(9725, 'Friday the 13th Part 2', '1981-05-01');
++      final f6 = film(10225, 'Friday the 13th Part VI: Jason Lives', '1986-08-01');
++      final f10 = film(11470, 'Jason X', '2001-07-24');
++      final fvj = film(6466, 'Freddy vs. Jason', '2003-08-15', votes: 2600);
++      final reboot = film(13207, 'Friday the 13th', '2009-02-11', votes: 3100);
++      final upcoming = film(99999, 'Friday the 13th: Crystal Lake', '', votes: 0);
++      final doc = film(88888, 'Friday the 13th: Crystal Lake Memories', '2013-09-13', genres: const [99], votes: 400);
++      final fanFilm = film(77777, 'Friday the 13th: Vengeance', '2019-09-13', genres: const [27], votes: 4);
++
++      final source = FranchiseSource(
++        fetchCollection: (id) async => id == 9735
++            ? FranchiseCollectionData(id: 9735, name: 'Friday the 13th Collection', parts: [f10, f1, f6, f2, upcoming])
++            : null,
++        searchCollections: (_) async => const [MediaCollection(9735, 'Friday the 13th Collection')],
++        searchMovies: (q) async {
++          if (q.toLowerCase().contains('vs')) return [fvj];
++          return [f1, reboot, doc, fanFilm];
++        },
++        lookupMovieCollection: (_) async => null,
++      );
++
++      final details = MediaDetails(
++        media: f1,
++        collection: const MediaCollection(9735, 'Friday the 13th Collection'),
++        keywords: const [MediaKeyword(1, 'jason voorhees')],
++      );
++      final franchise = await FranchiseResolver.resolve(details, source: source);
++      expect(franchise, isNotNull);
++      expect(franchise!.name, 'Friday the 13th');
++      expect(franchise.items.map((m) => m.id).toList(), [4488, 9725, 10225, 11470, 6466, 13207, 99999]);
++    });
++
++    test('resolves franchise starting from a standalone reboot or crossover without belongs_to_collection', () async {
++      final f1 = film(4488, 'Friday the 13th', '1980-05-09');
++      final f6 = film(10225, 'Friday the 13th Part VI: Jason Lives', '1986-08-01');
++      final f10 = film(11470, 'Jason X', '2001-07-24');
++      final reboot = film(13207, 'Friday the 13th', '2009-02-11', votes: 3100);
++      final fvj = film(6466, 'Freddy vs. Jason', '2003-08-15', votes: 2600);
++      final elm1 = film(377, 'A Nightmare on Elm Street', '1984-11-09');
++      final elm2 = film(10014, "A Nightmare on Elm Street Part 2: Freddy's Revenge", '1985-11-01');
++      final elm6 = film(11284, "Freddy's Dead: The Final Nightmare", '1991-09-13');
++      final halloween = film(948, 'Halloween', '1978-10-24');
++
++      final source = FranchiseSource(
++        fetchCollection: (id) async => switch (id) {
++          9735 => FranchiseCollectionData(id: 9735, name: 'Friday the 13th Collection', parts: [f1, f6, f10]),
++          8581 => FranchiseCollectionData(id: 8581, name: 'A Nightmare on Elm Street Collection', parts: [elm1, elm2, elm6]),
++          91361 => FranchiseCollectionData(id: 91361, name: 'Halloween Collection', parts: [halloween]),
++          _ => null,
++        },
++        searchCollections: (q) async =>
++            q.toLowerCase().contains('friday') ? const [MediaCollection(9735, 'Friday the 13th Collection')] : const [],
++        searchMovies: (q) async => q.toLowerCase().contains('vs') ? [fvj] : [f1, reboot],
++        lookupMovieCollection: (id) async => switch (id) {
++          4488 => const MediaCollection(9735, 'Friday the 13th Collection'),
++          377 => const MediaCollection(8581, 'A Nightmare on Elm Street Collection'),
++          948 => const MediaCollection(91361, 'Halloween Collection'),
++          _ => null,
++        },
++      );
++
++      // Opening the 2009 reboot directly still finds the full franchise
++      final fromReboot = await FranchiseResolver.resolve(MediaDetails(media: reboot), source: source);
++      expect(fromReboot, isNotNull);
++      expect(fromReboot!.items.map((m) => m.id).toList(), [4488, 10225, 11470, 6466, 13207]);
++
++      // Opening Freddy vs. Jason directly pulls both connected franchises and ignores Halloween
++      final fromCrossover = await FranchiseResolver.resolve(
++        MediaDetails(media: fvj, recommendations: [halloween, f1, elm1]),
++        source: source,
++      );
++      expect(fromCrossover, isNotNull);
++      final ids = fromCrossover!.items.map((m) => m.id).toList();
++      expect(ids, containsAll([4488, 377, 6466]));
++      expect(ids, isNot(contains(948)));
++      expect(ids, [4488, 377, 10014, 10225, 11284, 11470, 6466]);
++    });
++
++    test('merges reboot collections, guards short titles, and returns null for standalone films', () async {
++      final h1 = film(948, 'Halloween', '1978-10-24');
++      final h2 = film(11281, 'Halloween II', '1981-10-30');
++      final rz1 = film(2082, 'Halloween', '2007-08-31');
++      final rz2 = film(24150, 'Halloween II', '2009-08-28');
++
++      final halloweenSource = FranchiseSource(
++        fetchCollection: (id) async => switch (id) {
++          91361 => FranchiseCollectionData(id: 91361, name: 'Halloween Collection', parts: [h1, h2]),
++          126209 => FranchiseCollectionData(id: 126209, name: 'Halloween (Rob Zombie) Collection', parts: [rz1, rz2]),
++          _ => null,
++        },
++        searchCollections: (_) async => const [
++          MediaCollection(91361, 'Halloween Collection'),
++          MediaCollection(126209, 'Halloween (Rob Zombie) Collection'),
++        ],
++        searchMovies: (_) async => const [],
++        lookupMovieCollection: (_) async => null,
++      );
++      final hal = await FranchiseResolver.resolve(
++        MediaDetails(media: h1, collection: const MediaCollection(91361, 'Halloween Collection')),
++        source: halloweenSource,
++      );
++      expect(hal!.items.map((m) => m.id).toList(), [948, 11281, 2082, 24150]);
++
++      // Short franchise title "It" must not falsely pull in "It Follows"
++      final it1 = film(346364, 'It', '2017-09-06');
++      final it2 = film(474350, 'It Chapter Two', '2019-09-04');
++      final itFollows = film(270303, 'It Follows', '2014-05-17', votes: 6000);
++      final itSource = FranchiseSource(
++        fetchCollection: (_) async => FranchiseCollectionData(id: 477962, name: 'It Collection', parts: [it1, it2]),
++        searchCollections: (_) async => const [MediaCollection(477962, 'It Collection')],
++        searchMovies: (_) async => [it1, it2, itFollows],
++        lookupMovieCollection: (_) async => null,
++      );
++      final itFranchise = await FranchiseResolver.resolve(
++        MediaDetails(media: it1, collection: const MediaCollection(477962, 'It Collection')),
++        source: itSource,
++      );
++      expect(itFranchise!.items.map((m) => m.id).toList(), [346364, 474350]);
++
++      // Standalone movie returns null
++      final inception = film(27205, 'Inception', '2010-07-15', genres: const [28, 878]);
++      final standalone = await FranchiseResolver.resolve(
++        MediaDetails(media: inception),
++        source: FranchiseSource(
++          fetchCollection: (_) async => null,
++          searchCollections: (_) async => const [],
++          searchMovies: (_) async => const [],
++          lookupMovieCollection: (_) async => null,
++        ),
++      );
++      expect(standalone, isNull);
 +    });
 +  });
 +}
