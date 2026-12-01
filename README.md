@@ -33,6 +33,8 @@ Open the player settings and go to **Defaults** (on a TV remote, press the bookm
 - **Subtitle Source**: picks the exact subtitle track you want, or sets subtitles to Auto or Off.
 - **Sound**: audio sync, channels, volume levelling, and passthrough all in one place.
 - **Picture-in-Picture toggle**: one-tap PiP button in the top-right corner of the player (or press **`I`** on desktop) to pop the video in and out of a floating window, plus an **Auto PiP** toggle inside Defaults.
+- **Auto next countdown**: increase or decrease how long VyseTV waits before autoplaying the next episode (`5s` to `60s`), adjustable inside Defaults and in Settings -> Playback.
+- **OR / AND / NOT genre filters**: in Movies & TV Discover filters, tap any genre to cycle **OR** (yellow check), **AND** (green plus), and **NOT** (red minus) so you can mix genres like Action or Sci-Fi while excluding Documentary or Romance.
 
 Works for both anime and regular movies/shows, saved separately so they don't overwrite each other. Changes apply right away and carry over to the next episode.
 

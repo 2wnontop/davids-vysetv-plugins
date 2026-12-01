@@ -1,5 +1,5 @@
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 385103e..a4de3d4 100644
+index 385103e..f5c278d 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
 @@ -115,6 +115,18 @@ class AppSettings {
@@ -21,7 +21,23 @@ index 385103e..a4de3d4 100644
    // Stremio addons you installed (JSON list; their links can hold your debrid keys, so they
    // travel only to your own account)
    static final addons = Setting<String>('addons.list', '[]');
-@@ -297,7 +309,7 @@ class AppSettings {
+@@ -122,6 +134,7 @@ class AppSettings {
+   // Playback
+   static final streamingMode = Setting<bool>('play.streaming', true);
+   static final autoNext = Setting<bool>('play.autoNext', true);
++  static final autoNextSeconds = Setting<int>('play.autoNextSeconds', 10);
+   static final autoplayBest = Setting<bool>('play.autoplayBest', false);
+   // Your own order for it (AutoplayOrder): its steps as JSON, '' for the built-in order; and
+   // whether something outside your steps may play when none of them has a source
+@@ -290,14 +303,14 @@ class AppSettings {
+   static List<Setting<Object?>> get _all => [
+         displayName, avatarUrl, avatarLabel, themeId, themeMode, themeStyle, phoneNav, uiScale, navOrder, navOff,
+         homeCards, homeCardSize, homeHero, homeCategories, homeLogos, homeNames,
+-        addons, streamingMode, autoNext, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
++        addons, streamingMode, autoNext, autoNextSeconds, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
+         traktScrobble, traktList, traktHistory,
+         subtitleLanguage, autoSyncSubtitles, subtitleSize, subtitleColor,
+         subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
          subtitleShadow, subtitleShadowColor, subtitleBlur, subtitleSpacing, subtitleTop, subtitleLift, subtitleOnPicture, subtitleAss,
          audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, volumeLevelling,
          upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, addonsRefreshed,
@@ -30,15 +46,18 @@ index 385103e..a4de3d4 100644
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
          dns, dnsUrl, discord, discordTitles,
-@@ -309,6 +321,7 @@ class AppSettings {
+@@ -309,6 +322,10 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
 +    if (animeAudio.value.toLowerCase() == 'japanese') animeAudio.set('');
++    if (autoNextSeconds.value < 3 || autoNextSeconds.value > 60) {
++      autoNextSeconds.set(autoNextSeconds.value.clamp(3, 60));
++    }
    }
  
    static void _save(String key, Object? v) {
-@@ -341,6 +354,7 @@ class AppSettings {
+@@ -341,6 +358,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -46,6 +65,296 @@ index 385103e..a4de3d4 100644
        s.set(v);
      } catch (_) {
        // wrong type from an older build: keep ours
+diff --git a/lib/data/catalog/discover.dart b/lib/data/catalog/discover.dart
+index a8f8232..9beb9b1 100644
+--- a/lib/data/catalog/discover.dart
++++ b/lib/data/catalog/discover.dart
+@@ -86,12 +86,28 @@ String languageName(String? code) =>
+ 
+ const _keep = Object();
+ 
++enum GenreFilterMode {
++  off,
++  or,
++  and,
++  not;
++
++  GenreFilterMode get next => switch (this) {
++        GenreFilterMode.off => GenreFilterMode.or,
++        GenreFilterMode.or => GenreFilterMode.and,
++        GenreFilterMode.and => GenreFilterMode.not,
++        GenreFilterMode.not => GenreFilterMode.off,
++      };
++}
++
+ @immutable
+ class DiscoverQuery {
+   const DiscoverQuery({
+     this.type = MediaType.all,
+     this.sort = SortBy.popular,
+     this.genres = const {},
++    this.genresAnd = const {},
++    this.genresNot = const {},
+     this.yearFrom,
+     this.yearTo,
+     this.upcoming = false,
+@@ -106,7 +122,15 @@ class DiscoverQuery {
+ 
+   final MediaType type;
+   final SortBy sort;
++
++  /// OR genres (default when selecting a genre): a title matches if it has at least one of these.
+   final Set<String> genres;
++
++  /// AND genres: a title must have every one of these.
++  final Set<String> genresAnd;
++
++  /// NOT genres: a title must not have any of these.
++  final Set<String> genresNot;
+   final int? yearFrom;
+   final int? yearTo;
+   final bool upcoming;
+@@ -126,6 +150,8 @@ class DiscoverQuery {
+     MediaType? type,
+     SortBy? sort,
+     Set<String>? genres,
++    Set<String>? genresAnd,
++    Set<String>? genresNot,
+     Object? yearFrom = _keep,
+     Object? yearTo = _keep,
+     bool? upcoming,
+@@ -139,6 +165,8 @@ class DiscoverQuery {
+         type: type ?? this.type,
+         sort: sort ?? this.sort,
+         genres: genres ?? this.genres,
++        genresAnd: genresAnd ?? this.genresAnd,
++        genresNot: genresNot ?? this.genresNot,
+         yearFrom: identical(yearFrom, _keep) ? this.yearFrom : yearFrom as int?,
+         yearTo: identical(yearTo, _keep) ? this.yearTo : yearTo as int?,
+         upcoming: upcoming ?? this.upcoming,
+@@ -154,11 +182,51 @@ class DiscoverQuery {
+   /// Everything except type, sort and the page's studio / network.
+   DiscoverQuery cleared() => DiscoverQuery(type: type, sort: sort, companies: companies, networks: networks);
+ 
++  GenreFilterMode genreMode(String name) {
++    if (genres.contains(name)) return GenreFilterMode.or;
++    if (genresAnd.contains(name)) return GenreFilterMode.and;
++    if (genresNot.contains(name)) return GenreFilterMode.not;
++    return GenreFilterMode.off;
++  }
++
++  /// Cycles [name] through off -> OR -> AND -> NOT -> off.
++  DiscoverQuery cycleGenre(String name) {
++    final next = genreMode(name).next;
++    final or = {...genres}..remove(name);
++    final and = {...genresAnd}..remove(name);
++    final not = {...genresNot}..remove(name);
++    switch (next) {
++      case GenreFilterMode.or:
++        or.add(name);
++      case GenreFilterMode.and:
++        and.add(name);
++      case GenreFilterMode.not:
++        not.add(name);
++      case GenreFilterMode.off:
++        break;
++    }
++    return copyWith(genres: or, genresAnd: and, genresNot: not);
++  }
++
++  DiscoverQuery removeGenre(String name) => copyWith(
++        genres: {...genres}..remove(name),
++        genresAnd: {...genresAnd}..remove(name),
++        genresNot: {...genresNot}..remove(name),
++      );
++
++  DiscoverQuery pruneUnavailableGenres() => copyWith(
++        genres: {for (final g in genres) if (DiscoverGenre.byName(g) case final dg? when genreAvailable(dg)) g},
++        genresAnd: {for (final g in genresAnd) if (DiscoverGenre.byName(g) case final dg? when genreAvailable(dg)) g},
++        genresNot: {for (final g in genresNot) if (DiscoverGenre.byName(g) case final dg? when genreAvailable(dg)) g},
++      );
++
+   bool get hasRating => minRating > 0 || maxRating < 10;
+   bool get hasYears => yearFrom != null || yearTo != null;
+ 
+   int get activeFilters =>
+       genres.length +
++      genresAnd.length +
++      genresNot.length +
+       (hasYears ? 1 : 0) +
+       (upcoming ? 1 : 0) +
+       (hasRating ? 1 : 0) +
+@@ -173,13 +241,29 @@ class DiscoverQuery {
+         MediaType.tv => g.tv != null,
+       };
+ 
+-  /// Which catalogues to query. A side drops out if a chosen genre doesn't exist there
+-  /// (Horror has no TV id, so "Horror" under All shows films only).
++  /// True when both OR and AND genres are active together (TMDB can't express mixed `,` and `|`
++  /// in one `with_genres` param, so the OR side is checked on the returned `genre_ids`).
++  bool get needsClientGenreFilter => genres.isNotEmpty && genresAnd.isNotEmpty;
++
++  bool matchesGenres(Iterable<int> genreIds, {required bool tv}) {
++    final ids = genreIds is Set<int> ? genreIds : genreIds.toSet();
++    final orIds = {for (final g in genres) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    final andIds = {for (final g in genresAnd) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    final notIds = {for (final g in genresNot) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    if (genres.isNotEmpty && (orIds.isEmpty || !ids.any(orIds.contains))) return false;
++    if (genresAnd.isNotEmpty && (andIds.length != genresAnd.length || !andIds.every(ids.contains))) return false;
++    if (notIds.isNotEmpty && ids.any(notIds.contains)) return false;
++    return true;
++  }
++
++  /// Which catalogues to query. A side drops out if a required AND genre doesn't exist there,
++  /// or if OR genres are active and none of them exist on that side.
+   List<bool> get sides => [
+         for (final tv in [false, true])
+           if ((tv ? type != MediaType.movie : type != MediaType.tv) &&
+               (tv || networks.isEmpty) && // networks only air series
+-              genres.every((g) => DiscoverGenre.byName(g)?.idFor(tv: tv) != null))
++              genresAnd.every((g) => DiscoverGenre.byName(g)?.idFor(tv: tv) != null) &&
++              (genres.isEmpty || genres.any((g) => DiscoverGenre.byName(g)?.idFor(tv: tv) != null)))
+             tv,
+       ];
+ 
+@@ -198,7 +282,10 @@ class DiscoverQuery {
+     String? lte = yearTo == null ? null : '$yearTo-12-31';
+     if (!upcoming && (lte == null || lte.compareTo(today) > 0)) lte = today;
+ 
+-    final ids = {for (final g in genres) DiscoverGenre.byName(g)!.idFor(tv: tv)!};
++    final orIds = {for (final g in genres) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    final andIds = {for (final g in genresAnd) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    final notIds = {for (final g in genresNot) ?DiscoverGenre.byName(g)?.idFor(tv: tv)};
++    final withGenres = andIds.isNotEmpty ? andIds.join(',') : (orIds.isNotEmpty ? orIds.join('|') : null);
+ 
+     return {
+       'page': '$page',
+@@ -216,7 +303,8 @@ class DiscoverQuery {
+       if (minRating > 0) 'vote_average.gte': minRating.toStringAsFixed(1),
+       if (maxRating < 10) 'vote_average.lte': maxRating.toStringAsFixed(1),
+       'vote_count.gte': '${minVotes ?? _autoVotes}',
+-      if (ids.isNotEmpty) 'with_genres': ids.join(','),
++      'with_genres': ?withGenres,
++      if (notIds.isNotEmpty) 'without_genres': notIds.join(','),
+       'with_original_language': ?language,
+       if (providers.isNotEmpty) ...{'with_watch_providers': providers.join('|'), 'watch_region': 'US'},
+       if (companies.isNotEmpty) 'with_companies': companies.join('|'),
+@@ -240,6 +328,8 @@ class DiscoverQuery {
+       other.type == type &&
+       other.sort == sort &&
+       setEquals(other.genres, genres) &&
++      setEquals(other.genresAnd, genresAnd) &&
++      setEquals(other.genresNot, genresNot) &&
+       other.yearFrom == yearFrom &&
+       other.yearTo == yearTo &&
+       other.upcoming == upcoming &&
+@@ -252,9 +342,23 @@ class DiscoverQuery {
+       setEquals(other.networks, networks);
+ 
+   @override
+-  int get hashCode => Object.hash(type, sort, Object.hashAllUnordered(genres), yearFrom, yearTo, upcoming, minRating,
+-      maxRating, minVotes, language, Object.hashAllUnordered(providers), Object.hashAllUnordered(companies),
+-      Object.hashAllUnordered(networks));
++  int get hashCode => Object.hash(
++        type,
++        sort,
++        Object.hashAllUnordered(genres),
++        Object.hashAllUnordered(genresAnd),
++        Object.hashAllUnordered(genresNot),
++        yearFrom,
++        yearTo,
++        upcoming,
++        minRating,
++        maxRating,
++        minVotes,
++        language,
++        Object.hashAllUnordered(providers),
++        Object.hashAllUnordered(companies),
++        Object.hashAllUnordered(networks),
++      );
+ }
+ 
+ String _two(int n) => n.toString().padLeft(2, '0');
+@@ -277,10 +381,16 @@ Future<DiscoverResult> fetchDiscover(DiscoverQuery q, int page) async {
+ 
+   final items = <Media>[];
+   var total = 0, pages = 0;
++  final clientFilter = q.needsClientGenreFilter;
+   for (final r in responses) {
+-    items.addAll(((r.json['results'] as List?) ?? const [])
+-        .cast<Map<String, dynamic>>()
+-        .map((m) => Media.fromJson(m, tv: r.tv)));
++    final raw = ((r.json['results'] as List?) ?? const []).cast<Map<String, dynamic>>();
++    for (final m in raw) {
++      if (clientFilter) {
++        final gids = ((m['genre_ids'] as List?) ?? const []).whereType<num>().map((n) => n.toInt());
++        if (!q.matchesGenres(gids, tv: r.tv)) continue;
++      }
++      items.add(Media.fromJson(m, tv: r.tv));
++    }
+     total += (r.json['total_results'] as num?)?.toInt() ?? 0;
+     pages = math.max(pages, (r.json['total_pages'] as num?)?.toInt() ?? 0);
+   }
+@@ -392,19 +502,30 @@ class DiscoverController extends ChangeNotifier {
+       return;
+     }
+     try {
+-      final r = await fetchDiscover(_query, page);
+-      if (token != _token) return;
+-      if (reset) {
+-        items.clear();
+-        _seen.clear();
+-        generation++;
+-      }
+-      for (final m in r.items) {
+-        if (_seen.add(m.key)) items.add(m);
++      var curPage = page;
++      var added = 0;
++      var scanned = 0;
++      while (true) {
++        final r = await fetchDiscover(_query, curPage);
++        if (token != _token) return;
++        if (reset && scanned == 0) {
++          items.clear();
++          _seen.clear();
++          generation++;
++        }
++        for (final m in r.items) {
++          if (_seen.add(m.key)) {
++            items.add(m);
++            added++;
++          }
++        }
++        total = _query.needsClientGenreFilter ? items.length : r.total;
++        _pages = r.pages;
++        _page = curPage;
++        scanned++;
++        if (!_query.needsClientGenreFilter || added >= 12 || curPage >= _pages || scanned >= 3) break;
++        curPage++;
+       }
+-      total = r.total;
+-      _pages = r.pages;
+-      _page = page;
+     } catch (e) {
+       if (token != _token) return;
+       error = e;
+diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
+index ad30a57..a67dc06 100644
+--- a/lib/data/phone_edit/phone_settings.dart
++++ b/lib/data/phone_edit/phone_settings.dart
+@@ -1032,6 +1032,12 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
+       ),
+       _Toggle(AppSettings.p2pStreaming, 'P2P streaming', 'Play torrent sources. You connect directly to other people, who can see your IP address'),
+       _Toggle(AppSettings.autoNext, 'Auto next episode', 'Play the next episode when one ends'),
++      _Choice<int>(
++        AppSettings.autoNextSeconds,
++        'Auto next countdown',
++        [for (final s in const [5, 10, 15, 20, 30, 60]) (s, '${s}s')],
++        sub: 'Wait before playing the next episode',
++      ),
+       _Toggle(AppSettings.autoSubtitles, 'Auto-enable subtitles', 'Turn on captions in your language when a video starts'),
+       _Choice<int>(AppSettings.seekSeconds, 'Seek amount', [for (final s in const [5, 10, 15, 30]) (s, '${s}s')], sub: 'Per skip, with left and right in the player'),
+       _Group('Skip buttons the player offers'),
 diff --git a/lib/screens/details/anime_details_page.dart b/lib/screens/details/anime_details_page.dart
 index 5329bed..d3da066 100644
 --- a/lib/screens/details/anime_details_page.dart
@@ -107,6 +416,256 @@ index 30445cc..c8c720f 100644
  import '../../data/playback/watch_progress.dart';
  import '../../data/app_settings.dart';
  import '../../data/catalog/discover.dart';
+diff --git a/lib/screens/discover/discover_page.dart b/lib/screens/discover/discover_page.dart
+index ff67fe5..07079ef 100644
+--- a/lib/screens/discover/discover_page.dart
++++ b/lib/screens/discover/discover_page.dart
+@@ -961,6 +961,24 @@ class _FiltersButton extends StatelessWidget {
+       );
+ }
+ 
++const _genreOrColor = Color(0xFFF5C451);
++const _genreAndColor = Color(0xFF4ADE80);
++const _genreNotColor = Color(0xFFF87171);
++
++Color _genreTone(GenreFilterMode mode) => switch (mode) {
++      GenreFilterMode.or => _genreOrColor,
++      GenreFilterMode.and => _genreAndColor,
++      GenreFilterMode.not => _genreNotColor,
++      GenreFilterMode.off => VyseColors.accent,
++    };
++
++IconData? _genreIcon(GenreFilterMode mode) => switch (mode) {
++      GenreFilterMode.or => Icons.check_rounded,
++      GenreFilterMode.and => Icons.add_rounded,
++      GenreFilterMode.not => Icons.remove_rounded,
++      GenreFilterMode.off => null,
++    };
++
+ /// Removable pills for every active filter, so you always see (and can undo) what's narrowing the grid.
+ class _ActiveFilters extends StatelessWidget {
+   const _ActiveFilters({required this.query, required this.onChanged});
+@@ -970,14 +988,16 @@ class _ActiveFilters extends StatelessWidget {
+   @override
+   Widget build(BuildContext context) {
+     final q = query;
+-    final pills = <(String, DiscoverQuery)>[
+-      for (final g in q.genres) (g, q.copyWith(genres: {...q.genres}..remove(g))),
+-      if (q.hasYears) (_yearLabel(q.yearFrom, q.yearTo), q.copyWith(yearFrom: null, yearTo: null)),
+-      if (q.upcoming) ('Incl. upcoming', q.copyWith(upcoming: false)),
+-      if (q.hasRating) (_ratingLabel(q.minRating, q.maxRating), q.copyWith(minRating: 0, maxRating: 10)),
+-      if (q.minVotes != null) ('${_short(q.minVotes!)}+ ratings', q.copyWith(minVotes: null)),
+-      if (q.language != null) (languageName(q.language), q.copyWith(language: null)),
+-      for (final p in q.providers) (_providerNames[p] ?? 'Provider', q.copyWith(providers: {...q.providers}..remove(p))),
++    final pills = <(String, String, Color?, IconData?, DiscoverQuery)>[
++      for (final g in q.genres) ('or:$g', g, _genreOrColor, Icons.check_rounded, q.removeGenre(g)),
++      for (final g in q.genresAnd) ('and:$g', g, _genreAndColor, Icons.add_rounded, q.removeGenre(g)),
++      for (final g in q.genresNot) ('not:$g', g, _genreNotColor, Icons.remove_rounded, q.removeGenre(g)),
++      if (q.hasYears) ('years', _yearLabel(q.yearFrom, q.yearTo), null, null, q.copyWith(yearFrom: null, yearTo: null)),
++      if (q.upcoming) ('upcoming', 'Incl. upcoming', null, null, q.copyWith(upcoming: false)),
++      if (q.hasRating) ('rating', _ratingLabel(q.minRating, q.maxRating), null, null, q.copyWith(minRating: 0, maxRating: 10)),
++      if (q.minVotes != null) ('votes', '${_short(q.minVotes!)}+ ratings', null, null, q.copyWith(minVotes: null)),
++      if (q.language != null) ('lang', languageName(q.language), null, null, q.copyWith(language: null)),
++      for (final p in q.providers) ('p:$p', _providerNames[p] ?? 'Provider', null, null, q.copyWith(providers: {...q.providers}..remove(p))),
+     ];
+ 
+     return AnimatedSize(
+@@ -989,12 +1009,12 @@ class _ActiveFilters extends StatelessWidget {
+           : Padding(
+               padding: const EdgeInsets.only(top: 12),
+               child: Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+-                for (final (label, next) in pills)
++                for (final (key, label, tint, icon, next) in pills)
+                   FadeSlideIn(
+-                    key: ValueKey(label),
++                    key: ValueKey(key),
+                     offset: 0,
+                     dx: -8,
+-                    child: _RemovablePill(label: label, onRemove: () => onChanged(next)),
++                    child: _RemovablePill(label: label, tint: tint, icon: icon, onRemove: () => onChanged(next)),
+                   ),
+                 Pressable(
+                   onTap: () => onChanged(q.cleared()),
+@@ -1015,28 +1035,37 @@ class _ActiveFilters extends StatelessWidget {
+ final _providerNames = <int, String>{};
+ 
+ class _RemovablePill extends StatelessWidget {
+-  const _RemovablePill({required this.label, required this.onRemove});
++  const _RemovablePill({required this.label, required this.onRemove, this.tint, this.icon});
+   final String label;
+   final VoidCallback onRemove;
++  final Color? tint;
++  final IconData? icon;
+ 
+   @override
+-  Widget build(BuildContext context) => Pressable(
+-        onTap: onRemove,
+-        builder: (context, hovered, _) => AnimatedContainer(
+-          duration: const Duration(milliseconds: 150),
+-          padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+-          decoration: BoxDecoration(
+-            borderRadius: BorderRadius.circular(14),
+-            color: VyseColors.accent.withValues(alpha: hovered ? .24 : .14),
+-            border: Border.all(color: VyseColors.accent.withValues(alpha: .35)),
+-          ),
+-          child: Row(mainAxisSize: MainAxisSize.min, children: [
+-            Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+-            const SizedBox(width: 4),
+-            Icon(Icons.close_rounded, size: 14, color: hovered ? VyseColors.text : VyseColors.textDim),
+-          ]),
++  Widget build(BuildContext context) {
++    final color = tint ?? VyseColors.accent;
++    return Pressable(
++      onTap: onRemove,
++      builder: (context, hovered, _) => AnimatedContainer(
++        duration: const Duration(milliseconds: 150),
++        padding: const EdgeInsets.fromLTRB(9, 5, 6, 5),
++        decoration: BoxDecoration(
++          borderRadius: BorderRadius.circular(14),
++          color: color.withValues(alpha: hovered ? .24 : .14),
++          border: Border.all(color: color.withValues(alpha: .4)),
+         ),
+-      );
++        child: Row(mainAxisSize: MainAxisSize.min, children: [
++          if (icon != null) ...[
++            Icon(icon, size: 13, color: color),
++            const SizedBox(width: 4),
++          ],
++          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
++          const SizedBox(width: 4),
++          Icon(Icons.close_rounded, size: 14, color: hovered ? VyseColors.text : VyseColors.textDim),
++        ]),
++      ),
++    );
++  }
+ }
+ 
+ // ───────────────────────── Filter panel ─────────────────────────
+@@ -1089,27 +1118,21 @@ class _FilterPanel extends StatelessWidget {
+         onChanged: (i) {
+           final type = MediaType.values[i];
+           // Drop genres the new catalogue can't filter by.
+-          final next = q.copyWith(type: type);
+-          onChanged(next.copyWith(
+-            genres: {
+-              for (final g in next.genres)
+-                if (next.genreAvailable(DiscoverGenre.byName(g)!)) g,
+-            },
+-          ));
++          onChanged(q.copyWith(type: type).pruneUnavailableGenres());
+         },
+       ),
+       const _Label('Genres'),
++      const Padding(
++        padding: EdgeInsets.only(bottom: 8),
++        child: _GenreLegend(),
++      ),
+       Wrap(spacing: 6, runSpacing: 6, children: [
+         for (final g in discoverGenres)
+           if (q.genreAvailable(g))
+-            _Chip(
++            _GenreChip(
+               label: g.name,
+-              selected: q.genres.contains(g.name),
+-              onTap: () {
+-                final set = {...q.genres};
+-                if (!set.remove(g.name)) set.add(g.name);
+-                onChanged(q.copyWith(genres: set));
+-              },
++              mode: q.genreMode(g.name),
++              onTap: () => onChanged(q.cycleGenre(g.name)),
+             ),
+       ]),
+       const _Label('Release year'),
+@@ -1238,6 +1261,88 @@ class _Label extends StatelessWidget {
+       );
+ }
+ 
++class _GenreLegend extends StatelessWidget {
++  const _GenreLegend();
++
++  Widget _item(IconData icon, String text, Color color) => Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Icon(icon, size: 12, color: color),
++          const SizedBox(width: 2),
++          Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
++        ],
++      );
++
++  @override
++  Widget build(BuildContext context) => Wrap(
++        spacing: 10,
++        runSpacing: 4,
++        crossAxisAlignment: WrapCrossAlignment.center,
++        children: [
++          Text('Tap to cycle:', style: TextStyle(fontSize: 11, color: VyseColors.textFaint)),
++          _item(Icons.check_rounded, 'OR', _genreOrColor),
++          _item(Icons.add_rounded, 'AND', _genreAndColor),
++          _item(Icons.remove_rounded, 'NOT', _genreNotColor),
++        ],
++      );
++}
++
++class _GenreChip extends StatelessWidget {
++  const _GenreChip({required this.label, required this.mode, required this.onTap});
++  final String label;
++  final GenreFilterMode mode;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final active = mode != GenreFilterMode.off;
++    final tone = _genreTone(mode);
++    final icon = _genreIcon(mode);
++    final tip = switch (mode) {
++      GenreFilterMode.off => '$label (tap for OR)',
++      GenreFilterMode.or => '$label: OR (tap for AND)',
++      GenreFilterMode.and => '$label: AND (tap for NOT)',
++      GenreFilterMode.not => '$label: NOT (tap to clear)',
++    };
++    return Pressable(
++      tooltip: tip,
++      onTap: onTap,
++      builder: (context, hovered, pressed) => AnimatedScale(
++        scale: pressed ? .93 : 1,
++        duration: const Duration(milliseconds: 120),
++        child: AnimatedContainer(
++          duration: const Duration(milliseconds: 180),
++          curve: Curves.easeOutCubic,
++          padding: EdgeInsets.fromLTRB(active ? 8 : 10, 6, 10, 6),
++          decoration: BoxDecoration(
++            borderRadius: BorderRadius.circular(8),
++            color: active
++                ? tone.withValues(alpha: hovered ? .24 : .16)
++                : VyseColors.ink.withValues(alpha: hovered ? .12 : .05),
++            border: Border.all(
++              color: active ? tone.withValues(alpha: .55) : VyseColors.ink.withValues(alpha: .06),
++            ),
++          ),
++          child: Row(mainAxisSize: MainAxisSize.min, children: [
++            if (icon != null) ...[
++              Icon(icon, size: 13, color: tone),
++              const SizedBox(width: 4),
++            ],
++            Text(
++              label,
++              style: TextStyle(
++                fontSize: 12,
++                fontWeight: FontWeight.w600,
++                color: active ? tone : (hovered ? VyseColors.text : VyseColors.textDim),
++              ),
++            ),
++          ]),
++        ),
++      ),
++    );
++  }
++}
++
+ class _Chip extends StatelessWidget {
+   const _Chip({required this.label, required this.selected, required this.onTap, this.icon});
+   final String label;
 diff --git a/lib/screens/player/player_chrome.dart b/lib/screens/player/player_chrome.dart
 index 57b1fa2..eefb36d 100644
 --- a/lib/screens/player/player_chrome.dart
@@ -135,8 +694,20 @@ index 57b1fa2..eefb36d 100644
          _TvKey(icon: Icons.tune_rounded, tooltip: 'Settings (S)', onTap: onSettings),
          if (onInfo != null) _TvKey(icon: Icons.info_outline_rounded, tooltip: 'Stream info', onTap: onInfo!),
          ],
+diff --git a/lib/screens/player/player_episodes.dart b/lib/screens/player/player_episodes.dart
+index bf69d87..2b18ddb 100644
+--- a/lib/screens/player/player_episodes.dart
++++ b/lib/screens/player/player_episodes.dart
+@@ -672,6 +672,7 @@ class _UpNextCardState extends State<UpNextCard> with SingleTickerProviderStateM
+   @override
+   void didUpdateWidget(UpNextCard old) {
+     super.didUpdateWidget(old);
++    if (widget.countdown != old.countdown) _timer.duration = widget.countdown;
+     // (the episode ended while it was showing: the countdown starts now)
+     if (widget.auto && !old.auto) _timer.forward(from: 0);
+     if (!widget.auto && old.auto) _timer.reset();
 diff --git a/lib/screens/player/player_menus.dart b/lib/screens/player/player_menus.dart
-index faf78b3..166a484 100644
+index faf78b3..ffa0811 100644
 --- a/lib/screens/player/player_menus.dart
 +++ b/lib/screens/player/player_menus.dart
 @@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
@@ -195,7 +766,7 @@ index faf78b3..166a484 100644
  }
  
  /// How captions look, on the title's artwork: the same settings, with the same steps and
-@@ -2038,3 +2038,920 @@ class _StepButton extends StatelessWidget {
+@@ -2038,3 +2038,1079 @@ class _StepButton extends StatelessWidget {
      ),
    );
  }
@@ -382,6 +953,7 @@ index faf78b3..166a484 100644
 +    this.audioLanguages = const [],
 +    this.audioTracks = const [],
 +    this.soundControls = const [],
++    this.showAutoNext = false,
 +    this.showAutoPip = false,
 +    this.subtitleTracks = const [],
 +    this.activeSubtitleId,
@@ -403,6 +975,7 @@ index faf78b3..166a484 100644
 +  final List<String> audioLanguages;
 +  final List<({String id, String title, String detail, String? language, bool current})> audioTracks;
 +  final List<Widget> soundControls;
++  final bool showAutoNext;
 +  final bool showAutoPip;
 +  final List<sub.SubtitleTrack> subtitleTracks;
 +  final String? activeSubtitleId;
@@ -476,6 +1049,8 @@ index faf78b3..166a484 100644
 +        AppSettings.audioChannels,
 +        AppSettings.volumeLevelling,
 +        AppSettings.audioPassthrough,
++        AppSettings.autoNext,
++        AppSettings.autoNextSeconds,
 +        AppSettings.autoPip,
 +      ]),
 +      builder: (context, _) {
@@ -515,8 +1090,12 @@ index faf78b3..166a484 100644
 +          if (AppSettings.audioPassthrough.value) 'Passthrough',
 +        ].join(' · ');
 +
++        final autoNextOn = AppSettings.autoNext.value;
++        final autoNextSec = AppSettings.autoNextSeconds.value.clamp(3, 60);
 +        final autoPip = AppSettings.autoPip.value;
-+        final headerCount = (widget.soundControls.isNotEmpty ? 4 : 3) + (widget.showAutoPip ? 1 : 0);
++        final headerCount = (widget.soundControls.isNotEmpty ? 4 : 3) +
++            (widget.showAutoNext ? 1 : 0) +
++            (widget.showAutoPip ? 1 : 0);
 +
 +        return LayoutBuilder(
 +          builder: (context, box) {
@@ -703,10 +1282,22 @@ index faf78b3..166a484 100644
 +                    ),
 +                  ),
 +                ],
-+                if (widget.showAutoPip) ...[
++                if (widget.showAutoNext) ...[
 +                  const SizedBox(height: 6),
 +                  Rise(
 +                    index: widget.soundControls.isNotEmpty ? 4 : 3,
++                    child: _DefaultsAutoNextCard(
++                      enabled: autoNextOn,
++                      seconds: autoNextSec,
++                      onToggle: AppSettings.autoNext.set,
++                      onStep: (delta) => AppSettings.autoNextSeconds.set((AppSettings.autoNextSeconds.value + delta).clamp(5, 60)),
++                    ),
++                  ),
++                ],
++                if (widget.showAutoPip) ...[
++                  const SizedBox(height: 6),
++                  Rise(
++                    index: (widget.soundControls.isNotEmpty ? 4 : 3) + (widget.showAutoNext ? 1 : 0),
 +                    child: _DefaultsToggleCard(
 +                      icon: Icons.picture_in_picture_alt_rounded,
 +                      title: 'Auto PiP',
@@ -947,6 +1538,145 @@ index faf78b3..166a484 100644
 +  }
 +}
 +
++class _DefaultsAutoNextCard extends StatelessWidget {
++  const _DefaultsAutoNextCard({
++    required this.enabled,
++    required this.seconds,
++    required this.onToggle,
++    required this.onStep,
++  });
++  final bool enabled;
++  final int seconds;
++  final ValueChanged<bool> onToggle;
++  final ValueChanged<int> onStep;
++
++  Widget _stepBtn(IconData icon, String tip, VoidCallback? onTap) => Pressable(
++    tooltip: tip,
++    onTap: onTap,
++    builder: (context, hovered, pressed) => AnimatedScale(
++      scale: pressed ? .92 : 1,
++      duration: const Duration(milliseconds: 100),
++      child: Container(
++        width: 28,
++        height: 28,
++        decoration: BoxDecoration(
++          borderRadius: BorderRadius.circular(8),
++          color: onTap == null
++              ? Colors.white.withValues(alpha: .03)
++              : Colors.white.withValues(alpha: hovered ? .16 : .09),
++        ),
++        child: Icon(
++          icon,
++          size: 16,
++          color: onTap == null ? MenuInk.faint : (hovered ? Colors.white : MenuInk.body),
++        ),
++      ),
++    ),
++  );
++
++  @override
++  Widget build(BuildContext context) {
++    final tight = tightMenus(context);
++    return Container(
++      padding: EdgeInsets.symmetric(horizontal: 12, vertical: tight ? 10 : 12),
++      decoration: BoxDecoration(
++        borderRadius: BorderRadius.circular(14),
++        color: Colors.white.withValues(alpha: .04),
++        border: Border.all(color: MenuInk.hair),
++      ),
++      child: Row(
++        children: [
++          Pressable(
++            tooltip: enabled ? 'Turn off Auto next' : 'Turn on Auto next',
++            onTap: () => onToggle(!enabled),
++            builder: (context, hovered, _) => Container(
++              width: 30,
++              height: 30,
++              decoration: BoxDecoration(
++                borderRadius: BorderRadius.circular(9),
++                color: enabled
++                    ? VyseColors.accent.withValues(alpha: .18)
++                    : Colors.white.withValues(alpha: hovered ? .12 : .07),
++              ),
++              child: Icon(
++                Icons.skip_next_rounded,
++                size: 17,
++                color: enabled ? VyseColors.accent : MenuInk.body,
++              ),
++            ),
++          ),
++          const SizedBox(width: 11),
++          Expanded(
++            child: Pressable(
++              onTap: () => onToggle(!enabled),
++              builder: (context, hovered, _) => Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  Text(
++                    'Auto next',
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: TextStyle(
++                      fontSize: tight ? 13.5 : 14,
++                      fontWeight: FontWeight.w700,
++                      letterSpacing: -.15,
++                      color: hovered ? Colors.white : MenuInk.title,
++                    ),
++                  ),
++                  const SizedBox(height: 1),
++                  Text(
++                    enabled ? 'Countdown before playing next episode' : 'Off',
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: const TextStyle(fontSize: 11.5, color: MenuInk.dim),
++                  ),
++                ],
++              ),
++            ),
++          ),
++          const SizedBox(width: 8),
++          if (!enabled)
++            Pressable(
++              onTap: () => onToggle(true),
++              builder: (context, hovered, _) => Container(
++                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
++                decoration: BoxDecoration(
++                  borderRadius: BorderRadius.circular(7),
++                  color: Colors.white.withValues(alpha: hovered ? .14 : .08),
++                ),
++                child: Text(
++                  'Off',
++                  style: TextStyle(fontSize: tight ? 11.5 : 12, fontWeight: FontWeight.w700, color: MenuInk.dim),
++                ),
++              ),
++            )
++          else
++            Row(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                _stepBtn(Icons.remove_rounded, 'Decrease countdown', seconds > 5 ? () => onStep(-5) : null),
++                Padding(
++                  padding: const EdgeInsets.symmetric(horizontal: 7),
++                  child: Text(
++                    '${seconds}s',
++                    style: TextStyle(
++                      fontSize: tight ? 12 : 12.5,
++                      fontWeight: FontWeight.w700,
++                      color: VyseColors.accent,
++                      fontFeatures: const [FontFeature.tabularFigures()],
++                    ),
++                  ),
++                ),
++                _stepBtn(Icons.add_rounded, 'Increase countdown', seconds < 60 ? () => onStep(5) : null),
++              ],
++            ),
++        ],
++      ),
++    );
++  }
++}
++
 +class _DefaultsToggleCard extends StatelessWidget {
 +  const _DefaultsToggleCard({
 +    required this.icon,
@@ -1117,7 +1847,7 @@ index faf78b3..166a484 100644
 +  );
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..c778fe8 100644
+index 4111547..e729571 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
 @@ -665,6 +665,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
@@ -1825,7 +2555,15 @@ index 4111547..c778fe8 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -5112,6 +5400,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4549,6 +4837,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 key: ValueKey('${next.season}/${next.number}'),
+                 label: episodeLabel(next.season, next.number),
+                 auto: _upNextAtEnd,
++                countdown: Duration(seconds: AppSettings.autoNextSeconds.value.clamp(3, 60)),
+                 onPlay: () => _goTo(next, next: true),
+               ),
+       ),
+@@ -5112,6 +5401,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (_zoom != 100) '$_zoom%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
@@ -1842,7 +2580,7 @@ index 4111547..c778fe8 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5161,6 +5459,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5161,6 +5460,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        bindings: _typing
            ? {const SingleActivator(LogicalKeyboardKey.escape): _keys.requestFocus}
            : {
@@ -1850,7 +2588,7 @@ index 4111547..c778fe8 100644
          // Back: Escape, a remote's Back, a controller's B. Held, it is still one Back. (With
          // a D-pad on a room's tile, Back is the room's: the tile does nothing with it.)
          if (!(_tile && dpadNow)) ...{
-@@ -5322,6 +5621,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5322,6 +5622,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                            _IconBtn(icon: Icons.keyboard_arrow_down_rounded, tooltip: 'Minimize: keep watching in a small window (M)', size: 28, onTap: _minimize),
                          const Spacer(),
                          if (widget.party) const _VoiceButtons(),
@@ -1863,7 +2601,7 @@ index 4111547..c778fe8 100644
                          if (_touch) _IconBtn(icon: Icons.lock_open_rounded, tooltip: 'Lock', onTap: () => _setLocked(true)),
                        ])),
                      ),
-@@ -5397,6 +5702,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5397,6 +5703,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -1873,7 +2611,7 @@ index 4111547..c778fe8 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5452,6 +5760,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +5761,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -1881,7 +2619,15 @@ index 4111547..c778fe8 100644
                        ),
                      ),
                    ),
-@@ -5719,6 +6028,226 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5598,6 +5908,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                             episode: _upNext!,
+                             auto: _upNextAtEnd,
+                             compact: phone,
++                            countdown: Duration(seconds: AppSettings.autoNextSeconds.value.clamp(3, 60)),
+                             onPlay: () {
+                               final next = _upNext;
+                               if (next != null) _goTo(next, next: true);
+@@ -5719,6 +6030,227 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -1979,6 +2725,7 @@ index 4111547..c778fe8 100644
 +          ),
 +      ],
 +      soundControls: _soundControls(),
++      showAutoNext: widget.media.isTv || widget.anime != null,
 +      showAutoPip: _pipOk && !kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid),
 +      subtitleTracks: [
 +        for (final t in sub.inLanguage(_subtitleTracks, sub.preferredLang()))
@@ -2108,7 +2855,7 @@ index 4111547..c778fe8 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5796,6 +6325,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6328,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -2116,7 +2863,7 @@ index 4111547..c778fe8 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5818,38 +6348,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6351,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -2156,7 +2903,7 @@ index 4111547..c778fe8 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5988,6 +6487,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5988,6 +6490,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
@@ -2164,19 +2911,78 @@ index 4111547..c778fe8 100644
      // (in the card it is reached from More, and goes back to it; a TV has a key for it)
      _Tab.info => InfoPane(report: _report, onRefresh: () => unawaited(_refreshReport()), onBack: tvMenus ? null : () => setState(() => _tab = _Tab.more)),
    };
+@@ -6713,9 +7216,10 @@ class _MiniWindowState extends State<_MiniWindow> {
+ /// itself after [upNextWait] with autoplay on, like the full-size card (the ring round its icon
+ /// is the wait).
+ class _MiniNext extends StatefulWidget {
+-  const _MiniNext({super.key, required this.label, required this.auto, required this.onPlay});
++  const _MiniNext({super.key, required this.label, required this.auto, required this.onPlay, this.countdown = upNextWait});
+   final String label;
+   final bool auto;
++  final Duration countdown;
+   final VoidCallback onPlay;
+ 
+   @override
+@@ -6724,7 +7228,7 @@ class _MiniNext extends StatefulWidget {
+ 
+ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixin {
+   // a clock, not a flourish: it keeps its length where animations are cut short (core/lean.dart)
+-  late final _timer = AnimationController(vsync: this, duration: upNextWait, animationBehavior: AnimationBehavior.preserve);
++  late final _timer = AnimationController(vsync: this, duration: widget.countdown, animationBehavior: AnimationBehavior.preserve);
+ 
+   @override
+   void initState() {
+@@ -6738,6 +7242,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
+   @override
+   void didUpdateWidget(_MiniNext old) {
+     super.didUpdateWidget(old);
++    if (widget.countdown != old.countdown) _timer.duration = widget.countdown;
+     // (the episode ended while it was showing: the countdown starts now)
+     if (widget.auto && !old.auto) _timer.forward(from: 0);
+     if (!widget.auto && old.auto) _timer.reset();
+diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
+index 129c891..34f9b5b 100644
+--- a/lib/screens/profile/profile_page.dart
++++ b/lib/screens/profile/profile_page.dart
+@@ -1801,6 +1801,23 @@ class _PlaybackTab extends StatelessWidget {
+             trailing: _Toggle(AppSettings.p2pStreaming),
+           ),
+           _Row(title: 'Auto next episode', subtitle: 'Play the next episode when one ends', trailing: _Toggle(AppSettings.autoNext)),
++          ValueListenableBuilder(
++            valueListenable: AppSettings.autoNext,
++            builder: (context, enabled, _) => !enabled
++                ? const SizedBox.shrink()
++                : ValueListenableBuilder(
++                    valueListenable: AppSettings.autoNextSeconds,
++                    builder: (context, s, _) => _Row(
++                      title: 'Auto next countdown',
++                      subtitle: 'Wait ${s}s before playing the next episode',
++                      below: _Segmented<int>(
++                        setting: AppSettings.autoNextSeconds,
++                        options: const [5, 10, 15, 20, 30, 60],
++                        label: (v) => '${v}s',
++                      ),
++                    ),
++                  ),
++          ),
+           _Row(title: 'Auto-enable subtitles', subtitle: 'Turn on captions in your language when a video starts', trailing: _Toggle(AppSettings.autoSubtitles)),
+           ValueListenableBuilder(
+             valueListenable: AppSettings.seekSeconds,
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..58eaf31
+index 0000000..1aeacef
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,926 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
 +import 'package:vyse_tv/data/anime/anime_sources.dart';
 +import 'package:vyse_tv/data/app_settings.dart';
++import 'package:vyse_tv/data/catalog/discover.dart';
 +import 'package:vyse_tv/data/subtitles/subtitles.dart' as sub;
 +import 'package:vyse_tv/screens/player/player_chrome.dart';
++import 'package:vyse_tv/screens/player/player_episodes.dart';
 +import 'package:vyse_tv/screens/player/player_menus.dart';
 +import 'package:vyse_tv/screens/player/tv_menus.dart';
 +
@@ -2931,6 +3737,166 @@ index 0000000..58eaf31
 +      await tester.tap(find.text('Return to player'));
 +      await settleFrames(tester);
 +      expect(exited, isTrue);
++    });
++
++    testWidgets('Auto next countdown stepper updates live and UpNextCard uses custom duration', (tester) async {
++      AppSettings.autoNext.set(true);
++      AppSettings.autoNextSeconds.set(10);
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: ThemeData.dark(),
++          home: Scaffold(
++            body: SizedBox(
++              width: 580,
++              height: 480,
++              child: DefaultsPane(
++                serverSetting: AppSettings.animePreferredServer,
++                audioSetting: AppSettings.animeAudio,
++                subtitleSetting: AppSettings.animeCaptionProvider,
++                showAutoNext: true,
++                servers: const [
++                  (id: 'MegaPlay', name: 'MegaPlay', audio: null, note: 'Sub'),
++                ],
++              ),
++            ),
++          ),
++        ),
++      );
++      await settleFrames(tester);
++
++      expect(find.text('Auto next'), findsOneWidget);
++      expect(find.text('10s'), findsOneWidget);
++      await tester.tap(find.byTooltip('Increase countdown'));
++      await settleFrames(tester);
++      expect(AppSettings.autoNextSeconds.value, 15);
++      expect(find.text('15s'), findsOneWidget);
++
++      await tester.tap(find.byTooltip('Decrease countdown'));
++      await tester.tap(find.byTooltip('Decrease countdown'));
++      await settleFrames(tester);
++      expect(AppSettings.autoNextSeconds.value, 5);
++      expect(find.text('5s'), findsOneWidget);
++
++      // Verify UpNextCard respects custom countdown duration
++      var autoPlayed = false;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: ThemeData.dark(),
++          home: Scaffold(
++            body: UpNextCard(
++              episode: const EpisodeInfo(1, 4, 'Next Episode', '', null, 24, null),
++              auto: true,
++              countdown: const Duration(seconds: 25),
++              onPlay: () => autoPlayed = true,
++              onDismiss: () {},
++            ),
++          ),
++        ),
++      );
++      await tester.pump();
++      expect(find.text('Playing in 25'), findsOneWidget);
++      await tester.pump(const Duration(seconds: 11));
++      expect(autoPlayed, isFalse);
++      await tester.pump(const Duration(seconds: 15));
++      expect(autoPlayed, isTrue);
++    });
++  });
++
++  group('DiscoverQuery OR / AND / NOT genre filtering', () {
++    test('cycles off -> OR -> AND -> NOT -> off and tracks activeFilters', () {
++      var q = const DiscoverQuery();
++      expect(q.genreMode('Action'), GenreFilterMode.off);
++
++      q = q.cycleGenre('Action');
++      expect(q.genreMode('Action'), GenreFilterMode.or);
++      expect(q.genres, {'Action'});
++      expect(q.activeFilters, 1);
++
++      q = q.cycleGenre('Action');
++      expect(q.genreMode('Action'), GenreFilterMode.and);
++      expect(q.genres, isEmpty);
++      expect(q.genresAnd, {'Action'});
++      expect(q.activeFilters, 1);
++
++      q = q.cycleGenre('Action');
++      expect(q.genreMode('Action'), GenreFilterMode.not);
++      expect(q.genresAnd, isEmpty);
++      expect(q.genresNot, {'Action'});
++      expect(q.activeFilters, 1);
++
++      q = q.cycleGenre('Action');
++      expect(q.genreMode('Action'), GenreFilterMode.off);
++      expect(q.activeFilters, 0);
++    });
++
++    test('builds exact TMDB with_genres (| for OR, , for AND) and without_genres for NOT', () {
++      // Action OR Sci-Fi, NOT Documentary, NOT Romance
++      final orNot = const DiscoverQuery(
++        type: MediaType.movie,
++        genres: {'Action', 'Sci-Fi'},
++        genresNot: {'Documentary', 'Romance'},
++      );
++      final p1 = orNot.params(tv: false, page: 1);
++      expect(p1['with_genres']!.split('|').toSet(), {'28', '878'});
++      expect(p1['without_genres']!.split(',').toSet(), {'99', '10749'});
++      expect(orNot.needsClientGenreFilter, isFalse);
++
++      // Action AND Sci-Fi, NOT Documentary
++      final andNot = const DiscoverQuery(
++        type: MediaType.movie,
++        genresAnd: {'Action', 'Sci-Fi'},
++        genresNot: {'Documentary'},
++      );
++      final p2 = andNot.params(tv: false, page: 1);
++      expect(p2['with_genres']!.split(',').toSet(), {'28', '878'});
++      expect(p2['without_genres'], '99');
++      expect(andNot.needsClientGenreFilter, isFalse);
++
++      // Mixed: (Action OR Sci-Fi) AND Thriller, NOT Documentary
++      final mixed = const DiscoverQuery(
++        type: MediaType.movie,
++        genres: {'Action', 'Sci-Fi'},
++        genresAnd: {'Thriller'},
++        genresNot: {'Documentary'},
++      );
++      final p3 = mixed.params(tv: false, page: 1);
++      expect(p3['with_genres'], '53');
++      expect(p3['without_genres'], '99');
++      expect(mixed.needsClientGenreFilter, isTrue);
++      expect(mixed.matchesGenres([28, 53], tv: false), isTrue); // Action + Thriller
++      expect(mixed.matchesGenres([878, 53], tv: false), isTrue); // Sci-Fi + Thriller
++      expect(mixed.matchesGenres([53, 35], tv: false), isFalse); // Thriller + Comedy (no Action/Sci-Fi)
++      expect(mixed.matchesGenres([28, 53, 99], tv: false), isFalse); // Documentary excluded
++    });
++
++    test('sides and pruneUnavailableGenres handle movie-only genres across OR, AND, NOT', () {
++      // Horror (movie-only) OR Comedy (both) keeps both movies and TV
++      expect(const DiscoverQuery(genres: {'Horror', 'Comedy'}).sides, [false, true]);
++      // Horror alone in OR drops TV
++      expect(const DiscoverQuery(genres: {'Horror'}).sides, [false]);
++      // Horror AND Comedy drops TV
++      expect(const DiscoverQuery(genresAnd: {'Horror', 'Comedy'}).sides, [false]);
++      // NOT Horror keeps both movies and TV
++      expect(const DiscoverQuery(genresNot: {'Horror'}).sides, [false, true]);
++
++      final pruned = const DiscoverQuery(
++        type: MediaType.tv,
++        genres: {'Horror', 'Comedy'},
++        genresAnd: {'Thriller', 'Drama'},
++        genresNot: {'Horror', 'Documentary'},
++      ).pruneUnavailableGenres();
++      expect(pruned.genres, {'Comedy'});
++      expect(pruned.genresAnd, {'Drama'});
++      expect(pruned.genresNot, {'Documentary'});
++    });
++
++    test('equality distinguishes OR, AND, and NOT modes for the same genre', () {
++      const a = DiscoverQuery(genres: {'Action'});
++      const b = DiscoverQuery(genresAnd: {'Action'});
++      const c = DiscoverQuery(genresNot: {'Action'});
++      expect(a == b, isFalse);
++      expect(b == c, isFalse);
++      expect(a == c, isFalse);
 +    });
 +  });
 +}
