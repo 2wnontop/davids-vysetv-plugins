@@ -1,49 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLUGIN_NAME="defaults"
-PLUGIN_TITLE="Defaults"
-PATCH_NAME="defaults.patch"
-ASSET_PREFIX="VyseTV-defaults"
-
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/ayman700-UX/VyseTV.git}"
 UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-main}"
-PATCH_REPO_RAW="${PATCH_REPO_RAW:-https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main}"
-RELEASE_BASE="${RELEASE_BASE:-https://github.com/2wnontop/vysetv-defaults-plugin/releases/latest/download}"
+REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main}"
+RELEASE_BASE="${RELEASE_BASE:-https://github.com/2wnontop/davids-vysetv-plugins/releases/latest/download}"
 VYSE_DIR="${VYSE_DIR:-/tmp/VyseTV}"
-PLUGINS_DIR="${VYSE_PLUGINS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/vysetv-plugins}"
 FLUTTER_VERSION="${FLUTTER_VERSION:-3.47.1}"
 FLUTTER_DIR="${FLUTTER_DIR:-/tmp/flutter-${FLUTTER_VERSION}}"
+
+ALL_PLUGINS=(defaults previous-episodes)
 
 SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
-PATCH_FILE="${PATCH_FILE:-${SCRIPT_DIR:+${SCRIPT_DIR}/${PATCH_NAME}}}"
 
 BUILD_ONLY=0
 NO_LAUNCH=0
 RUN_TESTS=0
 BUILD_IPA=0
-ONLY_THIS=0
-REMOVE_THIS=0
 BUILD_FROM_SOURCE=0
 IPA_OUT="${IPA_OUT:-}"
 ORIG_DIR="$(pwd)"
+SELECTED_PLUGINS=()
 
 usage() {
   cat <<EOF
 Usage: $(basename "${BASH_SOURCE[0]:-install.sh}") [options]
 
-Updates VyseTV with the ${PLUGIN_TITLE} plugin while keeping any other installed
-VyseTV plugins intact. Your watch history, settings, and addons are not touched.
+Updates VyseTV with all of David's VyseTV Plugins (Defaults tab, PiP toggle,
+Auto next countdown, Previous episodes, full anime episode list, and
+OR/AND/NOT Discover genre filters). Your watch history, settings, and addons
+are not touched.
 
 Options:
+  --only <name>        Install only specific plugin(s): defaults, previous-episodes
+                       (can be repeated or comma-separated)
   --ipa                Build an unsigned iOS .ipa for sideloading (macOS only)
-  --ipa-out <path>     Output path for the .ipa (default: ./${ASSET_PREFIX}-unsigned.ipa)
-  --only               Install only this plugin (do not include other saved plugins)
-  --remove             Remove this plugin and rebuild with any remaining plugins
-  --build-from-source  Build locally from source on Linux (combines multiple plugins)
+  --ipa-out <path>     Output path for the .ipa (default: ./VyseTV-plugins-unsigned.ipa)
+  --build-from-source  Build locally from source on Linux instead of downloading AppImage
   --test               Run plugin tests before building
   --build-only         Build without replacing the installed app
   --no-launch          Install without launching VyseTV afterwards
@@ -53,6 +49,14 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --only)
+      shift
+      [ $# -gt 0 ] || { echo "--only requires a plugin name (defaults, previous-episodes)" >&2; exit 1; }
+      IFS=',' read -r -a _parts <<< "$1"
+      for _p in "${_parts[@]}"; do
+        [ -n "$_p" ] && SELECTED_PLUGINS+=("$_p")
+      done
+      ;;
     --ipa) BUILD_IPA=1 ;;
     --ipa-out)
       shift
@@ -60,8 +64,6 @@ while [ $# -gt 0 ]; do
       IPA_OUT="$1"
       BUILD_IPA=1
       ;;
-    --only) ONLY_THIS=1 ;;
-    --remove) REMOVE_THIS=1 ;;
     --build-from-source) BUILD_FROM_SOURCE=1 ;;
     --test) RUN_TESTS=1 ;;
     --build-only) BUILD_ONLY=1 ;;
@@ -72,9 +74,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if [ "$ONLY_THIS" -eq 1 ] && [ "$REMOVE_THIS" -eq 1 ]; then
-  echo "Cannot combine --only and --remove." >&2
-  exit 1
+if [ "${#SELECTED_PLUGINS[@]}" -eq 0 ]; then
+  SELECTED_PLUGINS=("${ALL_PLUGINS[@]}")
+else
+  for _p in "${SELECTED_PLUGINS[@]}"; do
+    case "$_p" in
+      defaults|previous-episodes) ;;
+      *) echo "Unknown plugin: $_p (valid: defaults, previous-episodes)" >&2; exit 1 ;;
+    esac
+  done
 fi
 
 OS="$(uname -s)"
@@ -142,56 +150,21 @@ download_file() {
   fi
 }
 
-fetch_this_patch() {
-  if [ -n "$PATCH_FILE" ] && [ -f "$PATCH_FILE" ]; then
-    return 0
-  fi
-  local tmp
-  tmp="$(mktemp "/tmp/vyse-${PLUGIN_NAME}.XXXXXX.patch")"
-  TEMP_FILES+=("$tmp")
-  echo "Downloading ${PATCH_NAME}..."
-  download_file "${PATCH_REPO_RAW}/${PATCH_NAME}" "$tmp"
-  PATCH_FILE="$tmp"
-}
-
-save_this_plugin() {
-  mkdir -p "$PLUGINS_DIR"
-  local tmp
-  tmp="$(mktemp "${PLUGINS_DIR}/.${PLUGIN_NAME}.XXXXXX")"
-  cp "$PATCH_FILE" "$tmp"
-  mv -f "$tmp" "${PLUGINS_DIR}/${PLUGIN_NAME}.patch"
-  printf '%s\n' "${PATCH_REPO_RAW}/${PATCH_NAME}" > "${PLUGINS_DIR}/${PLUGIN_NAME}.url"
-}
-
-refresh_other_plugins() {
-  [ -d "$PLUGINS_DIR" ] || return 0
-  local url_file name url tmp
-  for url_file in "${PLUGINS_DIR}"/*.url; do
-    [ -f "$url_file" ] || continue
-    name="$(basename "$url_file" .url)"
-    [ "$name" = "$PLUGIN_NAME" ] && continue
-    url="$(head -n 1 "$url_file" | tr -d '\r\n')"
-    [ -n "$url" ] || continue
-    tmp="$(mktemp "${PLUGINS_DIR}/.${name}.XXXXXX")"
-    if download_file "$url" "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
-      mv -f "$tmp" "${PLUGINS_DIR}/${name}.patch"
+resolve_patches() {
+  PATCH_PATHS=()
+  local name local_path tmp
+  for name in "${SELECTED_PLUGINS[@]}"; do
+    local_path="${SCRIPT_DIR:+${SCRIPT_DIR}/patches/${name}.patch}"
+    if [ -n "$local_path" ] && [ -f "$local_path" ]; then
+      PATCH_PATHS+=("$local_path")
     else
-      rm -f "$tmp"
+      tmp="$(mktemp "/tmp/vyse-${name}.XXXXXX.patch")"
+      TEMP_FILES+=("$tmp")
+      echo "Downloading ${name}.patch..."
+      download_file "${REPO_RAW}/patches/${name}.patch" "$tmp"
+      PATCH_PATHS+=("$tmp")
     fi
   done
-}
-
-collect_active_patches() {
-  ACTIVE_PATCHES=()
-  if [ "$ONLY_THIS" -eq 1 ]; then
-    ACTIVE_PATCHES=("$PATCH_FILE")
-    return 0
-  fi
-  [ -d "$PLUGINS_DIR" ] || return 0
-  local p
-  while IFS= read -r p; do
-    [ -n "$p" ] && ACTIVE_PATCHES+=("$p")
-  done < <(find "$PLUGINS_DIR" -maxdepth 1 -type f -name '*.patch' | LC_ALL=C sort)
 }
 
 prepare_source_and_apply_patches() {
@@ -211,23 +184,18 @@ prepare_source_and_apply_patches() {
     cp "${VYSE_DIR}/lib/data/server_config.example.dart" "${VYSE_DIR}/lib/data/server_config.dart"
   fi
 
-  if [ "${#ACTIVE_PATCHES[@]}" -eq 0 ]; then
-    echo "Building clean upstream VyseTV (no plugins active)..."
-    return 0
-  fi
-
-  echo "Applying plugins (${#ACTIVE_PATCHES[@]}):"
-  local p name
-  for p in "${ACTIVE_PATCHES[@]}"; do
-    name="$(basename "$p" .patch)"
+  echo "Applying plugins (${#PATCH_PATHS[@]}):"
+  local idx=0 p name
+  for p in "${PATCH_PATHS[@]}"; do
+    name="${SELECTED_PLUGINS[$idx]}"
+    idx=$((idx + 1))
     echo "  + ${name}"
     if git -C "$VYSE_DIR" apply --check --whitespace=nowarn "$p" 2>/dev/null; then
       git -C "$VYSE_DIR" apply --whitespace=nowarn "$p"
     elif git -C "$VYSE_DIR" apply --3way --whitespace=nowarn "$p" 2>/dev/null; then
       echo "    (merged with 3-way)"
     else
-      echo "Plugin '${name}' could not apply cleanly against the current VyseTV source." >&2
-      echo "Re-run with --only to build only ${PLUGIN_NAME}, or remove ${p} and retry." >&2
+      echo "Plugin '${name}' could not apply cleanly against the latest upstream VyseTV." >&2
       exit 1
     fi
     git -C "$VYSE_DIR" add -A
@@ -248,20 +216,6 @@ run_plugin_tests() {
   fi
 }
 
-# Handle plugin registration / removal before platform-specific build
-if [ "$REMOVE_THIS" -eq 1 ]; then
-  rm -f "${PLUGINS_DIR}/${PLUGIN_NAME}.patch" "${PLUGINS_DIR}/${PLUGIN_NAME}.url"
-  refresh_other_plugins
-  collect_active_patches
-else
-  fetch_this_patch
-  if [ "$ONLY_THIS" -eq 0 ]; then
-    save_this_plugin
-    refresh_other_plugins
-  fi
-  collect_active_patches
-fi
-
 # ── Linux ────────────────────────────────────────────────────────────────────
 if [ "$OS" = "Linux" ]; then
   case "$(uname -m)" in
@@ -280,17 +234,17 @@ if [ "$OS" = "Linux" ]; then
     TARGET_APPIMAGE="${HOME}/.local/bin/VyseTV.AppImage"
   fi
 
-  # Fast path: single active plugin and not forced to build from source
-  if [ "$REMOVE_THIS" -eq 0 ] && [ "$BUILD_FROM_SOURCE" -eq 0 ] && [ "${#ACTIVE_PATCHES[@]}" -le 1 ]; then
-    ASSET_NAME="${ASSET_PREFIX}-linux-${LINUX_ARCH}.AppImage"
+  # Fast path: download the unified prebuilt AppImage with all plugins included
+  if [ "$BUILD_FROM_SOURCE" -eq 0 ] && [ "${#SELECTED_PLUGINS[@]}" -eq "${#ALL_PLUGINS[@]}" ]; then
+    ASSET_NAME="VyseTV-plugins-linux-${LINUX_ARCH}.AppImage"
     ASSET_URL="${RELEASE_BASE}/${ASSET_NAME}"
 
-    echo "VyseTV ${PLUGIN_TITLE} Installer (Linux ${LINUX_ARCH})"
+    echo "David's VyseTV Plugins Installer (Linux ${LINUX_ARCH})"
     echo "  Target file: ${TARGET_APPIMAGE}"
     echo "  User data:   untouched"
     echo ""
 
-    TMP_APPIMAGE="$(mktemp "/tmp/vysetv-${PLUGIN_NAME}.XXXXXX.AppImage")"
+    TMP_APPIMAGE="$(mktemp /tmp/vysetv-plugins.XXXXXX.AppImage)"
     TEMP_FILES+=("$TMP_APPIMAGE")
 
     echo "Downloading ${ASSET_NAME}..."
@@ -316,7 +270,7 @@ if [ "$OS" = "Linux" ]; then
 [Desktop Entry]
 Type=Application
 Name=VyseTV
-Comment=VyseTV with ${PLUGIN_TITLE}
+Comment=David's VyseTV Plugins
 Exec="${TARGET_APPIMAGE}" %U
 Terminal=false
 Categories=AudioVideo;Video;Player;
@@ -331,31 +285,21 @@ EOF
     exit 0
   fi
 
-  # Multiple plugins active (or --remove / --build-from-source): combine locally instead of overwriting another plugin
-  if [ "$REMOVE_THIS" -eq 1 ] && [ "${#ACTIVE_PATCHES[@]}" -eq 0 ]; then
-    echo "Removed ${PLUGIN_NAME} from ${PLUGINS_DIR}. No plugins remain."
-    echo "Install official VyseTV from https://github.com/ayman700-UX/VyseTV/releases/latest or re-run with --build-from-source."
-    exit 0
-  fi
-
+  # Local Linux source build (--build-from-source or custom --only selection)
   MISSING_TOOLS=()
   for tool in git clang cmake ninja pkg-config python3; do
     command -v "$tool" >/dev/null 2>&1 || MISSING_TOOLS+=("$tool")
   done
   if [ "${#MISSING_TOOLS[@]}" -gt 0 ]; then
-    echo "Multiple VyseTV plugins are active in ${PLUGINS_DIR}:" >&2
-    for p in "${ACTIVE_PATCHES[@]}"; do
-      echo "  - $(basename "$p" .patch)" >&2
-    done
-    echo "" >&2
-    echo "Prebuilt Linux AppImages only include one plugin, so this script will not overwrite your other plugin." >&2
-    echo "To combine all active plugins on Linux, install missing build tools (${MISSING_TOOLS[*]}) and GTK/mpv dev libraries, then re-run." >&2
-    echo "Or re-run with --only to install just ${PLUGIN_TITLE}'s prebuilt AppImage." >&2
+    echo "Building from source on Linux requires: ${MISSING_TOOLS[*]} (plus GTK/mpv dev libraries)." >&2
     exit 1
   fi
 
   acquire_lock
-  echo "VyseTV Plugin Builder (Linux ${LINUX_ARCH}, combining ${#ACTIVE_PATCHES[@]} plugins)"
+  resolve_patches
+
+  echo "David's VyseTV Plugins Builder (Linux ${LINUX_ARCH})"
+  echo "  Plugins:   ${SELECTED_PLUGINS[*]}"
   echo "  User data: untouched"
   echo ""
 
@@ -410,7 +354,7 @@ EOF
 [Desktop Entry]
 Type=Application
 Name=VyseTV
-Comment=VyseTV (custom plugins)
+Comment=David's VyseTV Plugins
 Exec="${TARGET_APPIMAGE}" %U
 Terminal=false
 Categories=AudioVideo;Video;Player;
@@ -421,24 +365,22 @@ EOF
     nohup "$TARGET_APPIMAGE" >/dev/null 2>&1 &
   fi
 
-  echo "Done. Combined VyseTV installed at ${TARGET_APPIMAGE}."
+  echo "Done. VyseTV installed at ${TARGET_APPIMAGE}."
   exit 0
 fi
 
 # ── macOS & iOS (.ipa) ───────────────────────────────────────────────────────
 acquire_lock
+resolve_patches
 
 if [ "$BUILD_IPA" -eq 1 ]; then
   if [ -z "$IPA_OUT" ]; then
-    if [ "${#ACTIVE_PATCHES[@]}" -gt 1 ]; then
-      IPA_OUT="${ORIG_DIR}/VyseTV-plugins-unsigned.ipa"
-    else
-      IPA_OUT="${ORIG_DIR}/${ASSET_PREFIX}-unsigned.ipa"
-    fi
+    IPA_OUT="${ORIG_DIR}/VyseTV-plugins-unsigned.ipa"
   elif [[ "$IPA_OUT" != /* ]]; then
     IPA_OUT="${ORIG_DIR}/${IPA_OUT}"
   fi
-  echo "VyseTV ${PLUGIN_TITLE} Builder (iOS unsigned .ipa)"
+  echo "David's VyseTV Plugins Builder (iOS unsigned .ipa)"
+  echo "  Plugins:    ${SELECTED_PLUGINS[*]}"
   echo "  Output IPA: ${IPA_OUT}"
   echo ""
 else
@@ -452,7 +394,8 @@ else
     TARGET_APP="/Applications/VyseTV.app"
   fi
 
-  echo "VyseTV ${PLUGIN_TITLE} Installer (macOS)"
+  echo "David's VyseTV Plugins Installer (macOS)"
+  echo "  Plugins:    ${SELECTED_PLUGINS[*]}"
   echo "  Target app: ${TARGET_APP}"
   echo "  User data:  untouched"
   echo ""

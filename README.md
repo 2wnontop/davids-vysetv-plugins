@@ -1,52 +1,80 @@
 <div align="center">
 
-# VyseTV Defaults Plugin
+# David's VyseTV Plugins
 
-Save your favorite server, audio language, subtitles, and sound settings in [VyseTV](https://github.com/ayman700-UX/VyseTV) so you don't have to pick them again on every episode.
+A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX/VyseTV): saved player defaults, one-tap PiP toggle, adjustable Auto next countdown, Previous Episode controls, full anime episode lists, and OR / AND / NOT genre search filters.
 
-[![Release](https://img.shields.io/github/v/release/2wnontop/vysetv-defaults-plugin?label=download&color=ffa53a)](https://github.com/2wnontop/vysetv-defaults-plugin/releases/latest)
+[![Release](https://img.shields.io/github/v/release/2wnontop/davids-vysetv-plugins?label=download&color=ffa53a)](https://github.com/2wnontop/davids-vysetv-plugins/releases/latest)
 [![Platforms](https://img.shields.io/badge/platforms-Mac%20%7C%20Windows%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-2a2d3d)](#direct-downloads)
 [![Source Fork](https://img.shields.io/badge/full%20source-2wnontop%2FVyseTV-2a2d3d)](https://github.com/2wnontop/VyseTV)
 
-[Preview](#preview) · [What it does](#what-it-does) · [Quick Patch Script](#quick-patch-script) · [Direct Downloads](#direct-downloads) · [FAQ](#faq)
+[Previews](#previews) · [What's included](#whats-included) · [Quick Patch Script](#quick-patch-script) · [Direct Downloads](#direct-downloads) · [FAQ](#faq)
 
 </div>
 
 > [!NOTE]
-> This is only up for people who want this right now. I already asked the VyseTV devs to add it, they just haven't yet and nobody knows when they will. Once it's built into normal VyseTV, you won't need this anymore.
+> I kept seeing people run into the same small annoyances and ask for these features. Since I don't have to juggle everything the main VyseTV developers are working on, I can build and share these quickly for anyone who wants them right now.
+>
+> The VyseTV devs are totally welcome to use any of this code as a head start to bring these into the official app faster, or even build a Vencord-style plugins page inside VyseTV where people can toggle community features on and off without separate installs.
 >
 > Because this is a community build, VyseTV account login/sync and Watch Party won't connect (VyseTV keeps its account server private). Everything else works normally without signing in.
 
-## Preview
+## Previews
 
-<p align="center">
-  <img src="assets/defaults-overview.png" alt="Defaults tab" width="420" />
-  <img src="assets/defaults-subtitles.png" alt="Subtitle Source dropdown" width="420" />
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/player-controls.png" alt="Previous episode button and PiP toggle in the player" />
+      <br />
+      <sub><b>Player controls:</b> Previous Episode (<code>|&lt;</code>) beside Next, and one-tap PiP toggle top-right</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/episodes-drawer.png" alt="Episodes drawer showing earlier episodes above Now playing" />
+      <br />
+      <sub><b>Full anime Episodes list:</b> shows Episode 1 onward above the current episode</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/defaults-tab.png" alt="Defaults tab with Preferred Server, Audio, Subtitles, Sound, Auto next, and Auto PiP" />
+      <br />
+      <sub><b>Defaults tab:</b> preferred server, audio, subtitles, sound, Auto next countdown, and Auto PiP</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/discover-genres.png" alt="Discover genre filters with OR, AND, and NOT cycling" />
+      <br />
+      <sub><b>Discover genre filters:</b> tap any genre to cycle yellow <b>OR</b>, green <b>AND</b>, and red <b>NOT</b></sub>
+    </td>
+  </tr>
+</table>
 
-## What it does
+## What's included
 
-Open the player settings and go to **Defaults** (on a TV remote, press the bookmark button):
+### Player Defaults, PiP Toggle & Auto Next (`patches/defaults.patch`)
+- **Defaults tab** (player Settings -> **Defaults**, or bookmark button on TV remotes):
+  - **Preferred Server / Source**: picks your favorite server first every time and falls back automatically if an episode is missing. Only shows sources actually available for the show you're watching.
+  - **Audio**: sets your default language (Japanese, English, etc.) and switches tracks live on the current video.
+  - **Subtitle Source**: picks the exact subtitle track you want, or sets subtitles to Auto or Off.
+  - **Sound**: audio sync, channels, volume levelling, and passthrough in one place.
+  - **Auto next countdown**: increase or decrease how long VyseTV waits before autoplaying the next episode (`5s` to `60s`), adjustable inside Defaults and in Settings -> Playback.
+  - **Auto PiP**: toggle automatic Picture-in-Picture on or off right inside Defaults (Mac, iOS, Android).
+- **One-tap Picture-in-Picture toggle**: adds a PiP button in the top-right corner of the player (or press **`I`** on desktop) to pop the video in and out of a floating window, plus a clean **Return to player** button on Mac while PiP is active.
+- **OR / AND / NOT genre filters in Discover**: in Movies & TV Discover filters, tap any genre to cycle **✓ OR** (yellow, default), **+ AND** (green), and **− NOT** (red). For example: pick Action or Sci-Fi, require Thriller, and hide Documentary or Romance.
 
-- **Preferred Server / Source**: picks your favorite server first every time, and automatically switches to another one if an episode is missing.
-- **Audio**: sets your default language (Japanese, English, etc.) and lets you switch audio tracks on the current video.
-- **Subtitle Source**: picks the exact subtitle track you want, or sets subtitles to Auto or Off.
-- **Sound**: audio sync, channels, volume levelling, and passthrough all in one place.
-- **Picture-in-Picture toggle**: one-tap PiP button in the top-right corner of the player (or press **`I`** on desktop) to pop the video in and out of a floating window, plus an **Auto PiP** toggle inside Defaults.
-- **Auto next countdown**: increase or decrease how long VyseTV waits before autoplaying the next episode (`5s` to `60s`), adjustable inside Defaults and in Settings -> Playback.
-- **OR / AND / NOT genre filters**: in Movies & TV Discover filters, tap any genre to cycle **OR** (yellow check), **AND** (green plus), and **NOT** (red minus) so you can mix genres like Action or Sci-Fi while excluding Documentary or Romance.
-
-Works for both anime and regular movies/shows, saved separately so they don't overwrite each other. Changes apply right away and carry over to the next episode.
+### Previous Episodes & Full Anime Episode List (`patches/previous-episodes.patch`)
+- **Previous Episode button (`|<`)**: sits right next to Next Episode on Mac, Windows, Linux, iPhone/iPad, Android, and TV remotes. Works across seasons too (going back from Season 2 Episode 1 jumps to the last episode of Season 1).
+- **Keyboard shortcut**: press **`P`** (or your media Previous key) to jump back an episode.
+- **Full anime Episodes list**: opening the **Episodes** drawer on an anime now shows every episode from Episode 1 onward instead of hiding earlier episodes, and scrolls straight to the current episode even in 200+ episode anime.
 
 ## Quick Patch Script
 
-Already have VyseTV installed on **Mac**, **Windows**, or **Linux**? You don't need to uninstall or re-download the app. Run the script below and it updates your VyseTV in place without touching your watch history, settings, addons, or any other VyseTV plugins you installed. Whenever VyseTV releases an update later, just run it again.
+Already have VyseTV installed on **Mac**, **Windows**, or **Linux**? You don't need to uninstall or re-download the app. Run one command and it updates your VyseTV in place with all plugins without touching your watch history, settings, or addons. Whenever VyseTV releases an update later, just run it again.
 
 <details>
 <summary><b>Mac</b> (Terminal, requires Xcode from the App Store)</summary>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main/install.sh | bash
 ```
 
 </details>
@@ -55,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/mai
 <summary><b>Windows</b> (PowerShell)</summary>
 
 ```powershell
-irm https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main/install.ps1 | iex
 ```
 
 </details>
@@ -64,38 +92,33 @@ irm https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main/insta
 <summary><b>Linux</b> (Terminal, works on x86_64 and ARM64)</summary>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main/install.sh | bash
 ```
 
 </details>
 
+*Want only one patch instead of everything? Pass `--only defaults` or `--only previous-episodes` on Mac/Linux (or `-Only defaults` on Windows).*
+
 ## Direct Downloads
 
-On **Android, iPhone/iPad, Linux**, or prefer grabbing a ready-to-use file instead of running the script? Download the file for your device from the **[Latest Release](https://github.com/2wnontop/vysetv-defaults-plugin/releases/latest)**:
+On **Android, iPhone/iPad, Linux**, or prefer grabbing a ready-to-use file instead of running the script? Download the file for your device from the **[Latest Release](https://github.com/2wnontop/davids-vysetv-plugins/releases/latest)**:
 
 | Device | File | How to install |
 | --- | --- | --- |
-| **Mac** | `VyseTV-defaults-macos.dmg` | Open it and drag VyseTV to Applications *(first open: right-click -> Open)* |
-| **Windows** | `VyseTV-defaults-windows-x64.zip` | Unzip and open `vyse_tv.exe` |
-| **Android / Android TV** | `VyseTV-defaults-android-arm64.apk` | Install the APK *(use `armv7` on older devices)* |
-| **iPhone / iPad** | `VyseTV-defaults-ios-unsigned.ipa` | Sideload with AltStore, SideStore, Sideloadly, or TrollStore |
-| **Linux** | `VyseTV-defaults-linux-x86_64.AppImage` | Download and run it *(or `aarch64` on ARM)* |
+| **Mac** | `VyseTV-plugins-macos.dmg` | Open it and drag VyseTV to Applications *(first open: right-click -> Open)* |
+| **Windows** | `VyseTV-plugins-windows-x64.zip` | Unzip and open `vyse_tv.exe` |
+| **Android / Android TV** | `VyseTV-plugins-android-arm64.apk` | Install the APK *(use `armv7` on older devices)* |
+| **iPhone / iPad** | `VyseTV-plugins-ios-unsigned.ipa` | Sideload with AltStore, SideStore, Sideloadly, or TrollStore |
+| **Linux** | `VyseTV-plugins-linux-x86_64.AppImage` | Download and run it *(or `aarch64` on ARM)* |
 
 Your watch history, settings, and addons are safe. *(On Android, you may need to uninstall normal VyseTV first before installing this one.)*
 
 ## FAQ
 
 <details>
-<summary><b>Why would someone need this?</b></summary>
-
-I was watching a 20-season anime with tons of episodes and got tired of having to switch the server, audio, and subtitles over and over again at the start of every single episode just to watch it. That sucked. With this, you pick what you like once and every episode after that just starts the way you want it.
-
-</details>
-
-<details>
 <summary><b>Why isn't this on the VyseTV Addons / Plugins page?</b></summary>
 
-The Addons page inside VyseTV can only add new sites to watch shows from. It can't change the video player or add new tabs/buttons, so this has to be installed as its own app update until the VyseTV devs add it officially.
+Right now the Addons page inside VyseTV can only add new sites to stream from. It can't change the player UI, add buttons, or update Discover filters, so these have to be installed as an app update until VyseTV adds them officially (or adds a built-in UI plugins system like Vencord).
 
 </details>
 
@@ -107,15 +130,8 @@ Because this is a community build and not signed by the official VyseTV devs, ac
 </details>
 
 <details>
-<summary><b>Can I use this with the Previous Episodes plugin too?</b></summary>
-
-Yes. Just run both install scripts in any order. They save your active plugins and automatically keep both installed together without overwriting each other (pass `--remove` / `-Remove` later to remove one).
-
-</details>
-
-<details>
 <summary><b>Where can I see the full changed files?</b></summary>
 
-All changed files are browsable on GitHub at [2wnontop/VyseTV](https://github.com/2wnontop/VyseTV), or as a single diff in `defaults.patch`.
+Every changed file is browsable on GitHub at [2wnontop/VyseTV](https://github.com/2wnontop/VyseTV), or as clean modular diffs inside the `patches/` folder (`patches/defaults.patch` and `patches/previous-episodes.patch`).
 
 </details>

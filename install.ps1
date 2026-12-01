@@ -2,8 +2,7 @@ param(
   [switch]$Test,
   [switch]$BuildOnly,
   [switch]$NoLaunch,
-  [switch]$Only,
-  [switch]$Remove,
+  [string[]]$Only = @(),
   [string]$InstallDir = ""
 )
 
@@ -11,23 +10,32 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-if ($Only -and $Remove) {
-  throw "Cannot combine -Only and -Remove."
-}
-
-$PluginName     = "defaults"
-$PluginTitle    = "Defaults"
-$PatchName      = "defaults.patch"
+$AllPlugins     = @("defaults", "previous-episodes")
 $UpstreamUrl    = if ($env:UPSTREAM_URL)    { $env:UPSTREAM_URL }    else { "https://github.com/ayman700-UX/VyseTV.git" }
 $UpstreamBranch = if ($env:UPSTREAM_BRANCH) { $env:UPSTREAM_BRANCH } else { "main" }
-$PatchRepoRaw   = if ($env:PATCH_REPO_RAW)  { $env:PATCH_REPO_RAW }  else { "https://raw.githubusercontent.com/2wnontop/vysetv-defaults-plugin/main" }
+$RepoRaw        = if ($env:REPO_RAW)        { $env:REPO_RAW }        else { "https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main" }
 $VyseDir        = if ($env:VYSE_DIR)        { $env:VYSE_DIR }        else { Join-Path $env:TEMP "VyseTV" }
-$PluginsDir     = if ($env:VYSE_PLUGINS_DIR){ $env:VYSE_PLUGINS_DIR }else { Join-Path $env:LOCALAPPDATA "vysetv-plugins" }
 $FlutterVersion = if ($env:FLUTTER_VERSION) { $env:FLUTTER_VERSION } else { "3.47.1" }
 $FlutterDir     = if ($env:FLUTTER_DIR)     { $env:FLUTTER_DIR }     else { Join-Path $env:TEMP "flutter-$FlutterVersion" }
+$ScriptDir      = if ($PSScriptRoot)        { $PSScriptRoot }        else { "" }
 
-$ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
-$PatchFile = if ($env:PATCH_FILE) { $env:PATCH_FILE } elseif ($ScriptDir) { Join-Path $ScriptDir $PatchName } else { "" }
+$SelectedPlugins = @()
+if ($Only.Count -gt 0) {
+  foreach ($entry in $Only) {
+    foreach ($part in ($entry -split ',')) {
+      $clean = $part.Trim()
+      if ($clean) {
+        if ($AllPlugins -notcontains $clean) {
+          throw "Unknown plugin: $clean (valid: $($AllPlugins -join ', '))"
+        }
+        $SelectedPlugins += $clean
+      }
+    }
+  }
+}
+if ($SelectedPlugins.Count -eq 0) {
+  $SelectedPlugins = $AllPlugins
+}
 
 # Run external tools without Windows PowerShell 5.1 turning stderr progress lines into exceptions.
 function Invoke-Native {
@@ -104,12 +112,13 @@ Set-Content -Path $LockFile -Value $PID -Encoding Ascii
 
 $TargetDir = if ($InstallDir) { $InstallDir } else { Find-ExistingInstall }
 
-Write-Host "VyseTV $PluginTitle Installer (Windows)"
+Write-Host "David's VyseTV Plugins Installer (Windows)"
+Write-Host "  Plugins:       $($SelectedPlugins -join ', ')"
 Write-Host "  Target folder: $TargetDir"
 Write-Host "  User data:     untouched"
 Write-Host ""
 
-$TempPatch = $null
+$TempPatches = @()
 try {
   # 1. Git
   if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -151,57 +160,22 @@ try {
     $FlutterBin = Join-Path $FlutterDir "bin\flutter.bat"
   }
 
-  # 4. Sync plugin registry so installing one plugin never wipes out another
-  New-Item -ItemType Directory -Path $PluginsDir -Force | Out-Null
-  if ($Remove) {
-    Remove-Item (Join-Path $PluginsDir "$PluginName.patch") -Force -ErrorAction SilentlyContinue
-    Remove-Item (Join-Path $PluginsDir "$PluginName.url") -Force -ErrorAction SilentlyContinue
-  } else {
-    if (-not $PatchFile -or -not (Test-Path $PatchFile)) {
-      $TempPatch = Join-Path $env:TEMP "vyse-$PluginName-$([guid]::NewGuid().ToString('N')).patch"
-      Write-Host "Downloading $PatchName..."
-      Invoke-WebRequest -UseBasicParsing -Uri "$PatchRepoRaw/$PatchName" -OutFile $TempPatch
-      $PatchFile = $TempPatch
-    }
-    if (-not $Only) {
-      $stage = Join-Path $PluginsDir ".$PluginName.$([guid]::NewGuid().ToString('N')).tmp"
-      Copy-Item -Path $PatchFile -Destination $stage -Force
-      Move-Item -Path $stage -Destination (Join-Path $PluginsDir "$PluginName.patch") -Force
-      Set-Content -Path (Join-Path $PluginsDir "$PluginName.url") -Value "$PatchRepoRaw/$PatchName" -Encoding Ascii
+  # 4. Resolve patches (local clone or download from GitHub)
+  $PatchMap = @()
+  foreach ($name in $SelectedPlugins) {
+    $localPath = if ($ScriptDir) { Join-Path $ScriptDir "patches\$name.patch" } else { "" }
+    if ($localPath -and (Test-Path $localPath)) {
+      $PatchMap += ,@($name, $localPath)
+    } else {
+      $tmp = Join-Path $env:TEMP "vyse-$name-$([guid]::NewGuid().ToString('N')).patch"
+      $TempPatches += $tmp
+      Write-Host "Downloading $name.patch..."
+      Invoke-WebRequest -UseBasicParsing -Uri "$RepoRaw/patches/$name.patch" -OutFile $tmp
+      $PatchMap += ,@($name, $tmp)
     }
   }
 
-  # Refresh other saved plugins if online (keep local copy on network failure)
-  if (-not $Only) {
-    Get-ChildItem -Path $PluginsDir -Filter "*.url" -ErrorAction SilentlyContinue | ForEach-Object {
-      $otherName = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-      if ($otherName -ne $PluginName) {
-        $otherUrl = (Get-Content $_.FullName -ErrorAction SilentlyContinue | Select-Object -First 1)
-        if ($otherUrl) {
-          $stage = Join-Path $PluginsDir ".$otherName.$([guid]::NewGuid().ToString('N')).tmp"
-          try {
-            Invoke-WebRequest -UseBasicParsing -Uri $otherUrl.Trim() -OutFile $stage
-            if ((Get-Item $stage).Length -gt 0) {
-              Move-Item -Path $stage -Destination (Join-Path $PluginsDir "$otherName.patch") -Force
-            } else {
-              Remove-Item $stage -Force -ErrorAction SilentlyContinue
-            }
-          } catch {
-            Remove-Item $stage -Force -ErrorAction SilentlyContinue
-          }
-        }
-      }
-    }
-  }
-
-  $ActivePatches = @()
-  if ($Only) {
-    $ActivePatches = @($PatchFile)
-  } else {
-    $ActivePatches = @(Get-ChildItem -Path $PluginsDir -Filter "*.patch" -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })
-  }
-
-  # Clone or update upstream VyseTV with LF line endings so git apply matches cleanly
+  # 5. Clone or update upstream VyseTV with LF line endings
   if (Test-Path (Join-Path $VyseDir ".git")) {
     Write-Host "Updating VyseTV source in $VyseDir..."
     Invoke-Native "git" @("-C", $VyseDir, "config", "core.autocrlf", "false") -Quiet
@@ -221,27 +195,24 @@ try {
     Copy-Item $ServerConfigExample $ServerConfig
   }
 
-  if ($ActivePatches.Count -eq 0) {
-    Write-Host "Building clean upstream VyseTV (no plugins active)..."
-  } else {
-    Write-Host "Applying plugins ($($ActivePatches.Count)):"
-    foreach ($p in $ActivePatches) {
-      $pName = [System.IO.Path]::GetFileNameWithoutExtension($p)
-      Write-Host "  + $pName"
-      $checkCode = Invoke-Native "git" @("-C", $VyseDir, "apply", "--check", "--whitespace=nowarn", $p) -AllowFailure -Quiet
-      if ($checkCode -eq 0) {
-        Invoke-Native "git" @("-C", $VyseDir, "apply", "--whitespace=nowarn", $p)
-      } else {
-        $mergeCode = Invoke-Native "git" @("-C", $VyseDir, "apply", "--3way", "--whitespace=nowarn", $p) -AllowFailure
-        if ($mergeCode -ne 0) {
-          throw "Plugin '$pName' could not apply cleanly against the current VyseTV source. Re-run with -Only or remove $p and retry."
-        }
-        Write-Host "    (merged with 3-way)"
+  Write-Host "Applying plugins ($($PatchMap.Count)):"
+  foreach ($pair in $PatchMap) {
+    $pName = $pair[0]
+    $pFile = $pair[1]
+    Write-Host "  + $pName"
+    $checkCode = Invoke-Native "git" @("-C", $VyseDir, "apply", "--check", "--whitespace=nowarn", $pFile) -AllowFailure -Quiet
+    if ($checkCode -eq 0) {
+      Invoke-Native "git" @("-C", $VyseDir, "apply", "--whitespace=nowarn", $pFile)
+    } else {
+      $mergeCode = Invoke-Native "git" @("-C", $VyseDir, "apply", "--3way", "--whitespace=nowarn", $pFile) -AllowFailure
+      if ($mergeCode -ne 0) {
+        throw "Plugin '$pName' could not apply cleanly against the latest upstream VyseTV."
       }
-      Invoke-Native "git" @("-C", $VyseDir, "add", "-A") -Quiet
+      Write-Host "    (merged with 3-way)"
     }
-    Invoke-Native "git" @("-C", $VyseDir, "reset", "-q") -Quiet
+    Invoke-Native "git" @("-C", $VyseDir, "add", "-A") -Quiet
   }
+  Invoke-Native "git" @("-C", $VyseDir, "reset", "-q") -Quiet
 
   Push-Location $VyseDir
   try {
@@ -345,8 +316,8 @@ try {
 
   Write-Host "Done. VyseTV updated at $TargetDir."
 } finally {
-  if ($TempPatch -and (Test-Path $TempPatch)) {
-    Remove-Item $TempPatch -Force -ErrorAction SilentlyContinue
+  foreach ($tmp in $TempPatches) {
+    if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }
   }
   if (Test-Path $LockFile) {
     Remove-Item $LockFile -Force -ErrorAction SilentlyContinue
