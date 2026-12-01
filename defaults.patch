@@ -1,8 +1,8 @@
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 92a7428..9d87084 100644
+index 385103e..a4de3d4 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
-@@ -87,6 +87,18 @@ class AppSettings {
+@@ -115,6 +115,18 @@ class AppSettings {
    // when there is one), as last picked by hand
    static final animeAudio = Setting<String>('anime.audio', '');
  
@@ -21,16 +21,16 @@ index 92a7428..9d87084 100644
    // Stremio addons you installed (JSON list; their links can hold your debrid keys, so they
    // travel only to your own account)
    static final addons = Setting<String>('addons.list', '[]');
-@@ -241,7 +253,7 @@ class AppSettings {
+@@ -297,7 +309,7 @@ class AppSettings {
          subtitleShadow, subtitleShadowColor, subtitleBlur, subtitleSpacing, subtitleTop, subtitleLift, subtitleOnPicture, subtitleAss,
-         audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, videoDecoding, leanMotion, pictureShape, playSideways, volumeLevelling,
+         audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, volumeLevelling,
          upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, addonsRefreshed,
 -        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio,
 +        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio, animePreferredServer, animeCaptionProvider, filmPreferredServer, filmAudio, filmSubtitleSource,
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
-       ];
-@@ -252,6 +264,7 @@ class AppSettings {
+         dns, dnsUrl, discord, discordTitles,
+@@ -309,6 +321,7 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
@@ -38,7 +38,7 @@ index 92a7428..9d87084 100644
    }
  
    static void _save(String key, Object? v) {
-@@ -284,6 +297,7 @@ class AppSettings {
+@@ -341,6 +354,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -47,10 +47,10 @@ index 92a7428..9d87084 100644
      } catch (_) {
        // wrong type from an older build: keep ours
 diff --git a/lib/screens/details/anime_details_page.dart b/lib/screens/details/anime_details_page.dart
-index 8e29beb..64e5bb0 100644
+index 5329bed..d3da066 100644
 --- a/lib/screens/details/anime_details_page.dart
 +++ b/lib/screens/details/anime_details_page.dart
-@@ -759,11 +759,24 @@ class _AnimeTrailer extends StatelessWidget {
+@@ -762,11 +762,24 @@ class _AnimeTrailer extends StatelessWidget {
  class _AudioToggle extends StatelessWidget {
    const _AudioToggle();
  
@@ -76,8 +76,8 @@ index 8e29beb..64e5bb0 100644
        Widget side(String label, bool on, VoidCallback pick) => Pressable(
          onTap: on ? () {} : pick,
          builder: (context, hovered, _) => AnimatedContainer(
-@@ -793,8 +806,8 @@ class _AudioToggle extends StatelessWidget {
-             border: Border.all(color: Colors.white.withValues(alpha: .08)),
+@@ -796,8 +809,8 @@ class _AudioToggle extends StatelessWidget {
+             border: Border.all(color: VyseColors.ink.withValues(alpha: .08)),
            ),
            child: Row(mainAxisSize: MainAxisSize.min, children: [
 -            side('Sub', !dub, () => AppSettings.animeAudio.set('')),
@@ -88,7 +88,7 @@ index 8e29beb..64e5bb0 100644
          ),
        );
 diff --git a/lib/screens/details/details_page.dart b/lib/screens/details/details_page.dart
-index 6145b48..11a4477 100644
+index 30445cc..c8c720f 100644
 --- a/lib/screens/details/details_page.dart
 +++ b/lib/screens/details/details_page.dart
 @@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
@@ -99,19 +99,19 @@ index 6145b48..11a4477 100644
  import '../home/up_next.dart';
  import '../player/player_page.dart';
  
-@@ -17,6 +18,7 @@ import '../../core/nav.dart';
- import '../../core/theme.dart';
+@@ -18,6 +19,7 @@ import '../../core/theme.dart';
  import '../../core/lean.dart';
+ import '../../core/tv_theme.dart';
  import '../../data/anime/anilist.dart';
 +import '../../data/anime/anime_sources.dart' show animeServers;
  import '../../data/playback/watch_progress.dart';
  import '../../data/app_settings.dart';
  import '../../data/catalog/discover.dart';
 diff --git a/lib/screens/player/player_chrome.dart b/lib/screens/player/player_chrome.dart
-index 12cb8f2..643eda3 100644
+index 57b1fa2..eefb36d 100644
 --- a/lib/screens/player/player_chrome.dart
 +++ b/lib/screens/player/player_chrome.dart
-@@ -537,6 +537,7 @@ class TvDock extends StatelessWidget {
+@@ -544,6 +544,7 @@ class TvDock extends StatelessWidget {
      required this.paused,
      required this.subtitlesOn,
      required this.onPause,
@@ -119,7 +119,7 @@ index 12cb8f2..643eda3 100644
      required this.onSubtitles,
      required this.onAudio,
      required this.onSources,
-@@ -548,6 +549,7 @@ class TvDock extends StatelessWidget {
+@@ -555,6 +556,7 @@ class TvDock extends StatelessWidget {
    final bool paused;
    final bool subtitlesOn;
    final VoidCallback onPause;
@@ -127,7 +127,7 @@ index 12cb8f2..643eda3 100644
    final VoidCallback onSubtitles;
    final VoidCallback onAudio;
    final VoidCallback onSources;
-@@ -579,6 +581,7 @@ class TvDock extends StatelessWidget {
+@@ -586,6 +588,7 @@ class TvDock extends StatelessWidget {
          ),
          _TvKey(icon: Icons.graphic_eq_rounded, tooltip: 'Audio', onTap: onAudio),
          _TvKey(icon: Icons.stream_rounded, tooltip: 'Sources', onTap: onSources),
@@ -136,7 +136,7 @@ index 12cb8f2..643eda3 100644
          if (onInfo != null) _TvKey(icon: Icons.info_outline_rounded, tooltip: 'Stream info', onTap: onInfo!),
          ],
 diff --git a/lib/screens/player/player_menus.dart b/lib/screens/player/player_menus.dart
-index 9d15c15..f6a5592 100644
+index faf78b3..f434b47 100644
 --- a/lib/screens/player/player_menus.dart
 +++ b/lib/screens/player/player_menus.dart
 @@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
@@ -182,7 +182,7 @@ index 9d15c15..f6a5592 100644
                      ],
                      onChanged: widget.onTab,
                      start: true,
-@@ -1687,11 +1691,7 @@ class _SubtitlesPaneState extends State<SubtitlesPane> {
+@@ -1689,11 +1693,7 @@ class _SubtitlesPaneState extends State<SubtitlesPane> {
    }
  
    /// The release name when there is one, otherwise "English 3".
@@ -195,7 +195,7 @@ index 9d15c15..f6a5592 100644
  }
  
  /// How captions look, on the title's artwork: the same settings, with the same steps and
-@@ -2036,3 +2036,733 @@ class _StepButton extends StatelessWidget {
+@@ -2038,3 +2038,733 @@ class _StepButton extends StatelessWidget {
      ),
    );
  }
@@ -930,10 +930,10 @@ index 9d15c15..f6a5592 100644
 +  }
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index d0d526f..35e8a75 100644
+index 4111547..a2941c8 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
-@@ -657,6 +657,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -665,6 +665,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _subsLoading = true;
    List<pz.AudioTrack> _audioTracks = const [];
    pz.AudioTrack? _audioNow;
@@ -942,7 +942,7 @@ index d0d526f..35e8a75 100644
    List<SyncCue> _cues = const []; // lines of the subtitle in use, for the sync panel
    // ── automatic subtitle sync (data/subtitles/auto_sync.dart): the downloaded file in use is
    // timed by the video's own subtitles, read from the video file's index, or heard as the film
-@@ -783,6 +785,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -796,6 +798,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        ..add(_player.streams.tracks.listen((t) {
          final audio = t.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
          if (mounted) setState(() => _audioTracks = audio);
@@ -957,7 +957,7 @@ index d0d526f..35e8a75 100644
          _scanTimer?.cancel();
          _scanTimer = Timer(const Duration(milliseconds: 300), _scanEmbedded);
          // after every load (a reopen for a seek, a quality or server switch), make sure the
-@@ -801,7 +811,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -818,7 +828,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _reportFirstFrame();
          _usenetFirstFrame();
        }))
@@ -969,7 +969,7 @@ index d0d526f..35e8a75 100644
        // (why it did not play: on the report card, and said on screen when it ended the video)
        ..add(_player.streams.fileLoadFailed.listen((_) => _gaveUp = true))
        ..add(_player.streams.error.listen(_onPlayerError))
-@@ -1207,6 +1220,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1318,6 +1331,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      } else {
        await mpv.setProperty('sub-files', path);
      }
@@ -979,15 +979,15 @@ index d0d526f..35e8a75 100644
      // mpv only switches an external file on by itself when its language is a wanted one
      final lang = path == null ? null : RegExp(r'\.([a-z]{2,3})\.\w+$').firstMatch(path)?[1];
      if (lang != null) await mpv.setProperty('slang', lang);
-@@ -1264,6 +1280,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
-     _playUrl = i == null ? src.url : _variants[i].url;
+@@ -1383,6 +1399,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         : (src.hls && !_nativeHlsSeek && _variants.isNotEmpty ? StreamProxy.narrow(src.url, _highest.url) : src.url);
      if (!src.hls) {
        // another file of the same episode: open it where we are
 +      _audioAutoPickedOpenSeq = -1;
        _holdAt(at);
        await _prepOpen();
        await _open(pz.Media(_playUrl, headers: src.headers, start: at), play: _playing);
-@@ -1281,10 +1298,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1400,10 +1417,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    void _pickSource(int i) {
      if (i == _source) return;
@@ -1013,7 +1013,7 @@ index d0d526f..35e8a75 100644
    }
  
    String _audioName(pz.AudioTrack t) {
-@@ -1730,9 +1759,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1927,9 +1956,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _resumeAt = _resumeOverride ??
          (saved != null && saved.season == ep?.season && saved.episode == ep?.number && saved.fraction < WatchProgress.finishedAt ? saved.position : null);
      _resumeOverride = null;
@@ -1046,7 +1046,7 @@ index d0d526f..35e8a75 100644
      _autoOffset = null;
      if (_restoreSub != null && _restoreSub!['off'] != true) {
        _subOffset = saved!.subDelay;
-@@ -1765,6 +1815,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1962,6 +2012,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _cues = const [];
        _subsLoading = true;
      });
@@ -1058,8 +1058,8 @@ index d0d526f..35e8a75 100644
 +    _resolvingAnime.clear();
      _animeStreams.clear();
      _addonSubs = const [];
-     _subFailed.clear();
-@@ -1802,12 +1858,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     _siteSubs = const [];
+@@ -2000,12 +2056,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      final host = _follower ? WatchParty.state.value : null;
      final theirs = filmSourcesFrom(host?.sources ?? const []);
      _hostOrder = theirs.isNotEmpty;
@@ -1080,7 +1080,7 @@ index d0d526f..35e8a75 100644
        dash: _notMpv || !Platform.isLinux,
        onChange: () {
          if (mounted && id == _loadId) setState(() {});
-@@ -1817,8 +1880,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2015,8 +2078,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _wanted = null;
      // One source at a time: the first link that plays is used, and nothing else is asked
      // unless you pick another source from the menu.
@@ -1091,7 +1091,7 @@ index d0d526f..35e8a75 100644
      if (!mounted || id != _loadId) return;
      if (!_userPicked) {
        if (hit == null) {
-@@ -1903,6 +1966,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2101,6 +2164,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _playSource(src, at: room != null && room.now > 5 ? Duration(milliseconds: (room.now * 1000).round()) : _resumeAt);
      if (!mounted || id != _loadId) return true;
      _watchShared(url, id);
@@ -1099,7 +1099,7 @@ index d0d526f..35e8a75 100644
      if (subs == null) {
        _fetchAddonSubs(id);
        _useAnimeExtras(src, id);
-@@ -2031,7 +2095,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2230,7 +2294,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _addonSubtitles(_ep).then((l) {
        if (!mounted || id != _loadId || l.isEmpty) return;
        _addonSubs = l;
@@ -1108,9 +1108,9 @@ index d0d526f..35e8a75 100644
 +        _useAnimeExtras(_sources[_source], id);
 +      }
      });
+     _fetchSiteSubs(id);
    }
- 
-@@ -2187,6 +2253,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2410,6 +2476,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        }
      }
      if (!AppSettings.autoSubtitles.value || _subsChosen || _follower || id != _loadId) return;
@@ -1119,7 +1119,7 @@ index d0d526f..35e8a75 100644
      if (_activeSubTrack?.provider == 'Built in') return;
      final mine = sub.inLanguage(_builtIn, sub.preferredLang());
      final pick = mine.where((t) => !t.release.contains('Forced')).firstOrNull ?? mine.firstOrNull;
-@@ -2489,6 +2557,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2712,6 +2780,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      });
      await _playSource(src, at: _resumeAt);
      if (!mounted || id != _loadId) return;
@@ -1127,7 +1127,7 @@ index d0d526f..35e8a75 100644
      if (widget.anime != null) {
        // the anime servers' subtitles (MegaPlay, ReCloud…) and your addons', together
        _fetchAddonSubs(id);
-@@ -2684,6 +2753,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2907,6 +2976,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    bool get _films => widget.server == null && _pick == null && widget.anime == null;
  
@@ -1180,7 +1180,7 @@ index d0d526f..35e8a75 100644
    /// The other languages the source that's playing has, each on a link of its own (VidBolt can
    /// have twenty): one row per language, on the first of its links that hasn't failed. Movy's
    /// dubbed servers have their own rows.
-@@ -2717,32 +2832,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2940,32 +3055,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      return null;
    }
  
@@ -1257,14 +1257,14 @@ index d0d526f..35e8a75 100644
 -    final found = await first.future;
 +
 +    found ??= await raceBatch(order.primary);
-+    if (!mounted || id != _loadId || _userPicked) return;
-+    found ??= await raceBatch(order.fallback);
      if (!mounted || id != _loadId || _userPicked) return;
++    found ??= await raceBatch(order.fallback);
++    if (!mounted || id != _loadId || _userPicked) return;
 +
      if (found == null) {
        setState(() {
          _loadingSources = false;
-@@ -2753,31 +2899,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2976,31 +3122,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      setState(() {
        _loadingSources = false;
@@ -1322,7 +1322,7 @@ index d0d526f..35e8a75 100644
    }
  
    int _subsSweep = -1; // the load whose subtitle servers were asked
-@@ -2804,10 +2959,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3027,10 +3182,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _subsSweep = id;
        unawaited(_sweepSubtitles(id));
      }
@@ -1344,7 +1344,7 @@ index d0d526f..35e8a75 100644
        for (final t in _animeStreams[name]?.subtitles ?? const <sub.SubtitleTrack>[]) {
          if (seen.add(t.url)) all.add(t);
        }
-@@ -2818,13 +2982,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3045,13 +3209,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _loadSubtitles(id, all);
    }
  
@@ -1363,7 +1363,7 @@ index d0d526f..35e8a75 100644
      if (found == null) {
        showToast(
          context,
-@@ -2841,6 +3006,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3068,6 +3233,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _source = i;
        });
        await _playSource(found, at: _resumeAt);
@@ -1372,7 +1372,7 @@ index d0d526f..35e8a75 100644
        _useAnimeExtras(found, id);
      } else {
        _pickSource(i);
-@@ -2848,10 +3015,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3075,10 +3242,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    /// A server picked from the Sources list or a dubbed audio row, by name.
@@ -1385,7 +1385,7 @@ index d0d526f..35e8a75 100644
      } else {
        final l = _session?.links.where((x) => x.source.scraper == null && x.name == name).firstOrNull;
        if (l != null) _tapLink(l);
-@@ -2925,6 +3092,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3152,6 +3319,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    int _subsPicked = -1; // the load whose subtitle was picked automatically
@@ -1393,8 +1393,8 @@ index d0d526f..35e8a75 100644
  
    void _loadSubtitles(int id, List<sub.SubtitleTrack> tracks) {
      try {
-@@ -2933,21 +3101,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
-         _subtitleTracks = tracks;
+@@ -3160,21 +3328,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         _subtitleTracks = _withStreamSubs(tracks);
          _subsLoading = false;
        });
 -      // with Auto-enable subtitles on, the first track in the Settings language (none in it: off)
@@ -1410,7 +1410,7 @@ index d0d526f..35e8a75 100644
 -        final pick = mine.where((t) => !t.translated).firstOrNull ?? mine.firstOrNull;
 -        if (pick != null) {
 -          _subsPicked = id;
--          _setSubtitleTrack(pick);
+-          unawaited(_autoSubtitle(id, mine));
 -        } else if (_activeSubTrack == null && _subtitle != 'Off') {
 -          setState(() => _subtitle = 'Off'); // the CC button stops claiming captions are on
 +      } else if (AppSettings.autoSubtitles.value && !_subsChosen && (subPref.isNotEmpty || _activeSubTrack?.provider != 'Built in')) {
@@ -1419,7 +1419,6 @@ index d0d526f..35e8a75 100644
 +            .toList();
 +        final best = bestSubtitleForPref(mine, subPref);
 +        final curRank = _subsPicked == id ? _subsPickedRank : 99;
-+        // Re-pick when a better-matching track for the preferred subtitle source arrives.
 +        final wantRepick = subPref.isNotEmpty && best != null && best.rank < curRank;
 +        if (_subsPicked != id || wantRepick) {
 +          final pick = best?.track
@@ -1429,23 +1428,29 @@ index d0d526f..35e8a75 100644
 +            final rank = best != null && identical(pick, best.track) ? best.rank : 99;
 +            _subsPicked = id;
 +            _subsPickedRank = rank;
-+            final seqBefore = _subSeq;
-+            unawaited(_setSubtitleTrack(pick, quiet: mine.length > 1).then((ok) {
-+              // If downloading this track failed and nothing else replaced it, automatically
-+              // fall back to the next best track instead of leaving subtitles blank.
-+              if (!ok && mounted && id == _loadId && !_subsChosen && _subSeq == seqBefore + 1 && _activeSubTrack == null) {
-+                _subsPicked = -1;
-+                _subsPickedRank = 99;
-+                _loadSubtitles(id, _subtitleTracks);
-+              }
-+            }));
++            final ordered = best != null
++                ? [best.track, ...mine.where((t) => !identical(t, best.track))]
++                : mine;
++            unawaited(_autoSubtitle(id, ordered, keepOrder: best != null));
 +          } else if (_activeSubTrack == null && _subtitle != 'Off') {
 +            setState(() => _subtitle = 'Off');
 +          }
          }
        }
      } catch (_) {}
-@@ -2995,7 +3182,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3185,9 +3365,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   /// is picked (by you, or by a newer load). It used to try the first only, and one link that
+   /// failed left a film with no subtitles while others in your language were in the list (which
+   /// file comes first changes with which sites answered in time).
+-  Future<void> _autoSubtitle(int id, List<sub.SubtitleTrack> mine) async {
++  Future<void> _autoSubtitle(int id, List<sub.SubtitleTrack> mine, {bool keepOrder = false}) async {
+     final real = mine.where((t) => !t.translated).toList();
+-    final order = real.isNotEmpty ? real : mine.take(1).toList();
++    final order = keepOrder ? mine : (real.isNotEmpty ? real : mine.take(1).toList());
+     sub.SubtitleTrack? first;
+     var tried = 0;
+     for (final t in order) {
+@@ -3262,7 +3442,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      if (_isBuiltIn(url)) return; // waits for the file's own tracks (_pickBuiltIn)
      _restoreSub = null;
@@ -1463,7 +1468,7 @@ index d0d526f..35e8a75 100644
      final track = listed ??
          sub.SubtitleTrack(
            id: '${r['id'] ?? url}',
-@@ -3008,7 +3204,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3275,7 +3464,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            translated: r['translated'] == true,
          );
      _subsChosen = true;
@@ -1472,7 +1477,7 @@ index d0d526f..35e8a75 100644
      if (!mounted || id != _loadId || _activeSubTrack != null) return;
      // gone from where it came from: Settings' default, at no delay
      _subsChosen = false;
-@@ -3081,6 +3277,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3348,6 +3537,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            '${cues.isEmpty ? '' : ' from ${cues.first.start.toStringAsFixed(1)}s to ${cues.last.end.toStringAsFixed(1)}s'}, starts "${SubLog.clip(content, 50)}"');
        if (cues.isEmpty) SubLog.line('  WARNING: no lines could be read from it');
        final path = await _writeSub(track, content);
@@ -1483,7 +1488,7 @@ index d0d526f..35e8a75 100644
        _subPath = path;
        _subRetried = null;
        final mpv = _player;
-@@ -3090,9 +3290,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3357,9 +3550,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          SubLog.line('  handed to ${_tvPlayer ? "the TV's player" : 'Media3'}: ${path.split(Platform.pathSeparator).last}');
        } else {
          await mpv.setProperty('sub-files', path);
@@ -1502,7 +1507,7 @@ index d0d526f..35e8a75 100644
        }
        if (mounted) setState(() { _activeSubTrack = track; _subtitle = track.language; _cues = cues; });
        _autoSyncStart();
-@@ -3748,12 +3954,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4033,12 +4232,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _poke();
    }
  
@@ -1556,14 +1561,14 @@ index d0d526f..35e8a75 100644
 -  /// there is nothing to move on to.
 +  /// next best, an anime fallback server, or the next film source that answers. False when the
 +  /// link was your own pick or there is nothing to move on to.
-   Future<bool> _moveOn(StreamSource src, int seq, int id) async {
+   Future<bool> _moveOn(StreamSource src, int seq, int id, {bool busy = false}) async {
      if (!mounted || _userPicked || seq != _openSeq || id != _loadId) return false;
      if (_pick != null) return _nextBest(id);
 +    if (widget.anime != null && _session == null) return _moveOnAnime(src, seq, id);
      final session = _session, l = _playingLink;
      if (session == null || l == null || l.stream != src) return false;
-     session.giveUp(l);
-@@ -3792,6 +4044,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     session.giveUp(l, wholeSource: busy);
+@@ -4077,6 +4322,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        final session = _session, l = _playingLink, id = _loadId;
        // the best source was a dead link (a torrent is still finding peers, so it's left be)
        if (mounted && _pick != null && _torrent == null && seq == _openSeq && _player.state.duration == Duration.zero && _nextBest(id)) return;
@@ -1574,7 +1579,7 @@ index d0d526f..35e8a75 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -4778,6 +5034,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5112,6 +5361,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (_zoom != 100) '$_zoom%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
@@ -1591,7 +1596,7 @@ index d0d526f..35e8a75 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5063,6 +5329,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5397,6 +5656,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -1601,7 +1606,7 @@ index d0d526f..35e8a75 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5117,6 +5386,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +5714,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -1609,7 +1614,7 @@ index d0d526f..35e8a75 100644
                        ),
                      ),
                    ),
-@@ -5384,6 +5654,225 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5719,6 +5982,225 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -1835,7 +1840,7 @@ index d0d526f..35e8a75 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5460,6 +5949,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6278,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -1843,7 +1848,7 @@ index d0d526f..35e8a75 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5482,38 +5972,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6301,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -1883,7 +1888,7 @@ index d0d526f..35e8a75 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5652,6 +6111,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5988,6 +6440,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
