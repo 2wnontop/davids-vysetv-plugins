@@ -8,7 +8,7 @@ A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX
 [![Platforms](https://img.shields.io/badge/platforms-Mac%20%7C%20Windows%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-2a2d3d)](#direct-downloads)
 [![Source Fork](https://img.shields.io/badge/full%20source-2wnontop%2FVyseTV-2a2d3d)](https://github.com/2wnontop/VyseTV)
 
-[Previews](#previews) · [What's included](#whats-included) · [Quick Patch Script](#quick-patch-script) · [Direct Downloads](#direct-downloads) · [FAQ](#faq)
+[Previews](#previews) · [What's included](#whats-included) · [Quick Patch Script](#quick-patch-script) · [Direct Downloads](#direct-downloads) · [For Developers](#for-vysetv-developers) · [FAQ](#faq)
 
 </div>
 
@@ -112,6 +112,33 @@ On **Android, iPhone/iPad, Linux**, or prefer grabbing a ready-to-use file inste
 | **Linux** | `VyseTV-plugins-linux-x86_64.AppImage` | Download and run it *(or `aarch64` on ARM)* |
 
 Your watch history, settings, and addons are safe. *(On Android, you may need to uninstall normal VyseTV first before installing this one.)*
+
+## For VyseTV Developers
+
+Everything is cleanly based on VyseTV `1.0.6` (`82af0fb`) so you can review or cherry-pick any feature directly without digging around:
+
+- **Full side-by-side diff on GitHub:** [Compare against VyseTV `1.0.6`](https://github.com/ayman700-UX/VyseTV/compare/82af0fb...2wnontop:VyseTV:main) (or view the single combined commit at [2wnontop/VyseTV](https://github.com/2wnontop/VyseTV/commit/4f9386b))
+- **Modular patches:** [`patches/defaults.patch`](patches/defaults.patch) and [`patches/previous-episodes.patch`](patches/previous-episodes.patch) both apply cleanly in either order with plain `git apply` (zero conflicts)
+
+### Feature to Files Map
+
+| Feature | Files touched |
+| --- | --- |
+| **OR / AND / NOT genres (Movies & TV Discover + Search)** | [`discover.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/catalog/discover.dart), [`discover_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/discover/discover_page.dart), [`search_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/search/search_page.dart) |
+| **OR / AND / NOT genres (Anime / AniList)** | [`anilist.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/anime/anilist.dart), [`anime_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/anime/anime_page.dart) |
+| **Autoplay Next Episode countdown (`5s`–`60s`)** | [`app_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/app_settings.dart), [`phone_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/phone_edit/phone_settings.dart), [`player_menus.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_menus.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart), [`profile_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/profile/profile_page.dart) |
+| **One-tap PiP toggle + macOS return overlay** | [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart) |
+| **Player Defaults tab (Server, Audio, Subtitles, Sound, Auto PiP)** | [`app_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/app_settings.dart), [`player_menus.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_menus.dart), [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart), [`player_episodes.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_episodes.dart), [`details_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/details/details_page.dart), [`anime_details_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/details/anime_details_page.dart) |
+| **Previous Episode (`\|<`, `P` key, cross-season) & full anime list** | [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_episodes.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_episodes.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart) *(standalone in `patches/previous-episodes.patch`)* |
+| **Unit tests (45 tests)** | [`defaults_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/defaults_test.dart), [`previous_episodes_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/previous_episodes_test.dart) |
+
+### Test locally against VyseTV `main`
+
+```bash
+git apply patches/defaults.patch
+git apply patches/previous-episodes.patch
+flutter test test/defaults_test.dart test/previous_episodes_test.dart
+```
 
 ## FAQ
 
