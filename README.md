@@ -37,7 +37,7 @@ Works for both anime and regular movies/shows, saved separately so they don't ov
 
 ## Quick Patch Script
 
-Already have VyseTV installed on **Mac**, **Windows**, or **Linux**? You don't need to uninstall or re-download the app. Run the script below and it updates your VyseTV in place without touching your watch history, settings, or addons. Whenever VyseTV releases an update later, just run it again.
+Already have VyseTV installed on **Mac**, **Windows**, or **Linux**? You don't need to uninstall or re-download the app. Run the script below and it updates your VyseTV in place without touching your watch history, settings, addons, or any other VyseTV plugins you installed. Whenever VyseTV releases an update later, just run it again.
 
 <details>
 <summary><b>Mac</b> (Terminal, requires Xcode from the App Store)</summary>
@@ -100,6 +100,13 @@ The Addons page inside VyseTV can only add new sites to watch shows from. It can
 <summary><b>Does account sync / Watch Party work in this build?</b></summary>
 
 Because this is a community build and not signed by the official VyseTV devs, account sync, Watch Party, and built-in auto-updates aren't included. Everything else works like normal.
+
+</details>
+
+<details>
+<summary><b>Can I use this with the Previous Episodes plugin too?</b></summary>
+
+Yes. Just run both install scripts in any order. They save your active plugins and automatically keep both installed together without overwriting each other (pass `--remove` / `-Remove` later to remove one).
 
 </details>
 

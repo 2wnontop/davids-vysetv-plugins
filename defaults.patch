@@ -108,25 +108,25 @@ index 6145b48..11a4477 100644
  import '../../data/app_settings.dart';
  import '../../data/catalog/discover.dart';
 diff --git a/lib/screens/player/player_chrome.dart b/lib/screens/player/player_chrome.dart
-index 12cb8f2..e9ce362 100644
+index 12cb8f2..643eda3 100644
 --- a/lib/screens/player/player_chrome.dart
 +++ b/lib/screens/player/player_chrome.dart
-@@ -541,6 +541,7 @@ class TvDock extends StatelessWidget {
+@@ -537,6 +537,7 @@ class TvDock extends StatelessWidget {
+     required this.paused,
+     required this.subtitlesOn,
+     required this.onPause,
++    this.onDefaults,
+     required this.onSubtitles,
      required this.onAudio,
      required this.onSources,
-     required this.onSettings,
-+    this.onDefaults,
-     this.onInfo,
-     this.onEpisodes,
-     this.onNext,
-@@ -552,6 +553,7 @@ class TvDock extends StatelessWidget {
+@@ -548,6 +549,7 @@ class TvDock extends StatelessWidget {
+   final bool paused;
+   final bool subtitlesOn;
+   final VoidCallback onPause;
++  final VoidCallback? onDefaults;
+   final VoidCallback onSubtitles;
    final VoidCallback onAudio;
    final VoidCallback onSources;
-   final VoidCallback onSettings;
-+  final VoidCallback? onDefaults;
- 
-   /// Stream info and the report card: the last key, for when something won't play.
-   final VoidCallback? onInfo;
 @@ -579,6 +581,7 @@ class TvDock extends StatelessWidget {
          ),
          _TvKey(icon: Icons.graphic_eq_rounded, tooltip: 'Audio', onTap: onAudio),
@@ -930,7 +930,7 @@ index 9d15c15..f6a5592 100644
 +  }
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index d0d526f..1764785 100644
+index d0d526f..35e8a75 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
 @@ -657,6 +657,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
@@ -1591,16 +1591,16 @@ index d0d526f..1764785 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5066,6 +5332,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
-                               onSubtitles: () => _openPanel(_Tab.subtitles),
-                               onAudio: () => _openPanel(_Tab.audio),
-                               onSources: () => _openPanel(_Tab.sources),
+@@ -5063,6 +5329,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                               paused: !_playing,
+                               subtitlesOn: _subtitle != 'Off',
+                               onPause: _togglePause,
 +                              onDefaults: (!_follower && _pick == null && widget.server == null && (widget.anime != null || _films))
 +                                  ? () => _openPanel(_Tab.defaults)
 +                                  : null,
-                               onSettings: _openPanel,
-                               onInfo: () => _openPanel(_Tab.info),
-                               onEpisodes: _store == null ? null : _toggleEpisodes,
+                               onSubtitles: () => _openPanel(_Tab.subtitles),
+                               onAudio: () => _openPanel(_Tab.audio),
+                               onSources: () => _openPanel(_Tab.sources),
 @@ -5117,6 +5386,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
