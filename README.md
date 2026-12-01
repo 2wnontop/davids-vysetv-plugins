@@ -59,7 +59,7 @@ A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX
   - **Auto next countdown**: increase or decrease how long VyseTV waits before autoplaying the next episode (`5s` to `60s`), adjustable inside Defaults and in Settings -> Playback.
   - **Auto PiP**: toggle automatic Picture-in-Picture on or off right inside Defaults (Mac, iOS, Android).
 - **One-tap Picture-in-Picture toggle**: adds a PiP button in the top-right corner of the player (or press **`I`** on desktop) to pop the video in and out of a floating window, plus a clean **Return to player** button on Mac while PiP is active.
-- **OR / AND / NOT genre filters in Discover**: in Movies & TV Discover filters, tap any genre to cycle **✓ OR** (yellow, default), **+ AND** (green), and **− NOT** (red). For example: pick Action or Sci-Fi, require Thriller, and hide Documentary or Romance.
+- **OR / AND / NOT genre filters in Search & Discover**: tap any genre to cycle **✓ OR** (yellow, default), **+ AND** (green), and **− NOT** (red). On the **Search** page, genre groups sit at the top with an inline filter bar right in the middle so you can pick type, sort, and OR / AND / NOT genres and see matching movies and shows live right below (or open full Discover filters with one click).
 
 ### Previous Episodes & Full Anime Episode List (`patches/previous-episodes.patch`)
 - **Previous Episode button (`|<`)**: sits right next to Next Episode on Mac, Windows, Linux, iPhone/iPad, Android, and TV remotes. Works across seasons too (going back from Season 2 Episode 1 jumps to the last episode of Season 1).
