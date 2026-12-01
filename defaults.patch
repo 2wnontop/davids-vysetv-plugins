@@ -136,7 +136,7 @@ index 57b1fa2..eefb36d 100644
          if (onInfo != null) _TvKey(icon: Icons.info_outline_rounded, tooltip: 'Stream info', onTap: onInfo!),
          ],
 diff --git a/lib/screens/player/player_menus.dart b/lib/screens/player/player_menus.dart
-index faf78b3..f434b47 100644
+index faf78b3..166a484 100644
 --- a/lib/screens/player/player_menus.dart
 +++ b/lib/screens/player/player_menus.dart
 @@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
@@ -195,7 +195,7 @@ index faf78b3..f434b47 100644
  }
  
  /// How captions look, on the title's artwork: the same settings, with the same steps and
-@@ -2038,3 +2038,733 @@ class _StepButton extends StatelessWidget {
+@@ -2038,3 +2038,920 @@ class _StepButton extends StatelessWidget {
      ),
    );
  }
@@ -382,6 +382,7 @@ index faf78b3..f434b47 100644
 +    this.audioLanguages = const [],
 +    this.audioTracks = const [],
 +    this.soundControls = const [],
++    this.showAutoPip = false,
 +    this.subtitleTracks = const [],
 +    this.activeSubtitleId,
 +    this.subtitlesLoading = false,
@@ -402,6 +403,7 @@ index faf78b3..f434b47 100644
 +  final List<String> audioLanguages;
 +  final List<({String id, String title, String detail, String? language, bool current})> audioTracks;
 +  final List<Widget> soundControls;
++  final bool showAutoPip;
 +  final List<sub.SubtitleTrack> subtitleTracks;
 +  final String? activeSubtitleId;
 +  final bool subtitlesLoading;
@@ -474,6 +476,7 @@ index faf78b3..f434b47 100644
 +        AppSettings.audioChannels,
 +        AppSettings.volumeLevelling,
 +        AppSettings.audioPassthrough,
++        AppSettings.autoPip,
 +      ]),
 +      builder: (context, _) {
 +        final preferred = widget.serverSetting.value;
@@ -512,7 +515,8 @@ index faf78b3..f434b47 100644
 +          if (AppSettings.audioPassthrough.value) 'Passthrough',
 +        ].join(' · ');
 +
-+        final headerCount = widget.soundControls.isNotEmpty ? 4 : 3;
++        final autoPip = AppSettings.autoPip.value;
++        final headerCount = (widget.soundControls.isNotEmpty ? 4 : 3) + (widget.showAutoPip ? 1 : 0);
 +
 +        return LayoutBuilder(
 +          builder: (context, box) {
@@ -696,6 +700,19 @@ index faf78b3..f434b47 100644
 +                      maxBodyHeight: maxBodyHeight,
 +                      onToggle: () => _toggle(_DefaultsSectionKey.sound),
 +                      children: widget.soundControls,
++                    ),
++                  ),
++                ],
++                if (widget.showAutoPip) ...[
++                  const SizedBox(height: 6),
++                  Rise(
++                    index: widget.soundControls.isNotEmpty ? 4 : 3,
++                    child: _DefaultsToggleCard(
++                      icon: Icons.picture_in_picture_alt_rounded,
++                      title: 'Auto PiP',
++                      detail: 'Keep watching in a small window when you leave',
++                      value: autoPip,
++                      onChanged: AppSettings.autoPip.set,
 +                    ),
 +                  ),
 +                ],
@@ -929,8 +946,178 @@ index faf78b3..f434b47 100644
 +    );
 +  }
 +}
++
++class _DefaultsToggleCard extends StatelessWidget {
++  const _DefaultsToggleCard({
++    required this.icon,
++    required this.title,
++    required this.detail,
++    required this.value,
++    required this.onChanged,
++  });
++  final IconData icon;
++  final String title;
++  final String detail;
++  final bool value;
++  final ValueChanged<bool> onChanged;
++
++  @override
++  Widget build(BuildContext context) {
++    final tight = tightMenus(context);
++    return AnimatedContainer(
++      duration: const Duration(milliseconds: 220),
++      curve: MenuInk.ease,
++      decoration: BoxDecoration(
++        borderRadius: BorderRadius.circular(14),
++        color: Colors.white.withValues(alpha: .04),
++        border: Border.all(color: MenuInk.hair),
++      ),
++      child: Pressable(
++        onTap: () => onChanged(!value),
++        builder: (context, hovered, pressed) => AnimatedScale(
++          scale: pressed ? .99 : 1,
++          duration: const Duration(milliseconds: 110),
++          child: AnimatedContainer(
++            duration: const Duration(milliseconds: 200),
++            curve: MenuInk.ease,
++            padding: EdgeInsets.symmetric(horizontal: 12, vertical: tight ? 10 : 12),
++            decoration: BoxDecoration(
++              borderRadius: BorderRadius.circular(13),
++              color: hovered ? MenuInk.hover : Colors.transparent,
++            ),
++            child: Row(
++              children: [
++                AnimatedContainer(
++                  duration: const Duration(milliseconds: 220),
++                  curve: MenuInk.ease,
++                  width: 30,
++                  height: 30,
++                  decoration: BoxDecoration(
++                    borderRadius: BorderRadius.circular(9),
++                    color: value
++                        ? VyseColors.accent.withValues(alpha: .18)
++                        : Colors.white.withValues(alpha: hovered ? .12 : .07),
++                  ),
++                  child: Icon(
++                    icon,
++                    size: 16.5,
++                    color: value ? VyseColors.accent : MenuInk.body,
++                  ),
++                ),
++                const SizedBox(width: 11),
++                Expanded(
++                  child: Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      Text(
++                        title,
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
++                        style: TextStyle(
++                          fontSize: tight ? 13.5 : 14,
++                          fontWeight: FontWeight.w700,
++                          letterSpacing: -.15,
++                          color: hovered ? Colors.white : MenuInk.title,
++                        ),
++                      ),
++                      const SizedBox(height: 1),
++                      Text(
++                        detail,
++                        maxLines: 1,
++                        overflow: TextOverflow.ellipsis,
++                        style: const TextStyle(fontSize: 11.5, color: MenuInk.dim),
++                      ),
++                    ],
++                  ),
++                ),
++                const SizedBox(width: 8),
++                Container(
++                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
++                  decoration: BoxDecoration(
++                    borderRadius: BorderRadius.circular(7),
++                    color: value
++                        ? VyseColors.accent.withValues(alpha: .15)
++                        : const Color(0x14FFFFFF),
++                  ),
++                  child: Text(
++                    value ? 'On' : 'Off',
++                    style: TextStyle(
++                      fontSize: tight ? 11.5 : 12,
++                      fontWeight: FontWeight.w700,
++                      color: value ? VyseColors.accent : MenuInk.dim,
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++class PipActiveOverlay extends StatelessWidget {
++  const PipActiveOverlay({super.key, required this.onExit});
++  final VoidCallback onExit;
++
++  @override
++  Widget build(BuildContext context) => ColoredBox(
++    color: const Color(0xFF0A0B10),
++    child: Center(
++      child: Container(
++        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
++        decoration: BoxDecoration(
++          borderRadius: BorderRadius.circular(18),
++          color: Colors.white.withValues(alpha: .06),
++          border: Border.all(color: Colors.white.withValues(alpha: .12)),
++        ),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            const Icon(Icons.picture_in_picture_alt_rounded, size: 32, color: Colors.white70),
++            const SizedBox(height: 10),
++            const Text(
++              'Playing in Picture-in-Picture',
++              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white),
++            ),
++            const SizedBox(height: 14),
++            Pressable(
++              tooltip: 'Return to player (I)',
++              onTap: onExit,
++              builder: (context, hovered, pressed) => AnimatedScale(
++                scale: pressed ? .96 : 1,
++                duration: const Duration(milliseconds: 110),
++                child: AnimatedContainer(
++                  duration: const Duration(milliseconds: 160),
++                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
++                  decoration: BoxDecoration(
++                    borderRadius: BorderRadius.circular(999),
++                    color: hovered ? VyseColors.accent : VyseColors.accent.withValues(alpha: .88),
++                  ),
++                  child: const Row(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      Icon(Icons.picture_in_picture_alt_rounded, size: 16, color: Colors.black),
++                      SizedBox(width: 7),
++                      Text(
++                        'Return to player',
++                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black),
++                      ),
++                    ],
++                  ),
++                ),
++              ),
++            ),
++          ],
++        ),
++      ),
++    ),
++  );
++}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..a2941c8 100644
+index 4111547..c778fe8 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
 @@ -665,6 +665,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
@@ -1013,7 +1200,66 @@ index 4111547..a2941c8 100644
    }
  
    String _audioName(pz.AudioTrack t) {
-@@ -1927,9 +1956,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1773,12 +1802,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   /// Linux, where the app window itself becomes the small player, the video with a few controls.
+   Widget _pipView() {
+     final video = pz.VyseVideo(key: _videoKey, player: _player);
++    if (!kIsWeb && Platform.isMacOS) {
++      return Material(
++        color: Colors.black,
++        child: CallbackShortcuts(
++          bindings: {
++            ...backBindings(pz.Pip.exit),
++            const SingleActivator(LogicalKeyboardKey.keyI, includeRepeats: false): pz.Pip.exit,
++            const SingleActivator(LogicalKeyboardKey.space): _togglePause,
++          },
++          child: Focus(
++            autofocus: true,
++            child: Stack(
++              fit: StackFit.expand,
++              children: [
++                video,
++                PipActiveOverlay(onExit: pz.Pip.exit),
++              ],
++            ),
++          ),
++        ),
++      );
++    }
+     if (kIsWeb || !(Platform.isWindows || Platform.isLinux)) return Material(color: Colors.transparent, child: video);
+     return Material(
+       color: Colors.transparent,
+       child: CallbackShortcuts(
+         bindings: {
+           ...backBindings(pz.Pip.exit), // Escape, a remote's Back, a controller's B
++          const SingleActivator(LogicalKeyboardKey.keyI, includeRepeats: false): pz.Pip.exit,
+           const SingleActivator(LogicalKeyboardKey.space): _togglePause,
+         },
+         child: Focus(
+@@ -1789,6 +1841,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     );
+   }
+ 
++  bool _pipBusy = false;
++
++  Future<void> _togglePip() async {
++    if (!_pipOk || _pipBusy) return;
++    _pipBusy = true;
++    try {
++      if (pz.Pip.active.value) {
++        await pz.Pip.exit();
++      } else {
++        await _enterPip();
++      }
++    } finally {
++      _pipBusy = false;
++    }
++  }
++
+   Future<void> _enterPip() async {
+     setState(() {
+       _panel = false;
+@@ -1927,9 +1995,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _resumeAt = _resumeOverride ??
          (saved != null && saved.season == ep?.season && saved.episode == ep?.number && saved.fraction < WatchProgress.finishedAt ? saved.position : null);
      _resumeOverride = null;
@@ -1046,7 +1292,7 @@ index 4111547..a2941c8 100644
      _autoOffset = null;
      if (_restoreSub != null && _restoreSub!['off'] != true) {
        _subOffset = saved!.subDelay;
-@@ -1962,6 +2012,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1962,6 +2051,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _cues = const [];
        _subsLoading = true;
      });
@@ -1059,7 +1305,7 @@ index 4111547..a2941c8 100644
      _animeStreams.clear();
      _addonSubs = const [];
      _siteSubs = const [];
-@@ -2000,12 +2056,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2000,12 +2095,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      final host = _follower ? WatchParty.state.value : null;
      final theirs = filmSourcesFrom(host?.sources ?? const []);
      _hostOrder = theirs.isNotEmpty;
@@ -1080,7 +1326,7 @@ index 4111547..a2941c8 100644
        dash: _notMpv || !Platform.isLinux,
        onChange: () {
          if (mounted && id == _loadId) setState(() {});
-@@ -2015,8 +2078,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2015,8 +2117,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _wanted = null;
      // One source at a time: the first link that plays is used, and nothing else is asked
      // unless you pick another source from the menu.
@@ -1091,7 +1337,7 @@ index 4111547..a2941c8 100644
      if (!mounted || id != _loadId) return;
      if (!_userPicked) {
        if (hit == null) {
-@@ -2101,6 +2164,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2101,6 +2203,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _playSource(src, at: room != null && room.now > 5 ? Duration(milliseconds: (room.now * 1000).round()) : _resumeAt);
      if (!mounted || id != _loadId) return true;
      _watchShared(url, id);
@@ -1099,7 +1345,7 @@ index 4111547..a2941c8 100644
      if (subs == null) {
        _fetchAddonSubs(id);
        _useAnimeExtras(src, id);
-@@ -2230,7 +2294,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2230,7 +2333,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _addonSubtitles(_ep).then((l) {
        if (!mounted || id != _loadId || l.isEmpty) return;
        _addonSubs = l;
@@ -1110,7 +1356,7 @@ index 4111547..a2941c8 100644
      });
      _fetchSiteSubs(id);
    }
-@@ -2410,6 +2476,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2410,6 +2515,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        }
      }
      if (!AppSettings.autoSubtitles.value || _subsChosen || _follower || id != _loadId) return;
@@ -1119,7 +1365,7 @@ index 4111547..a2941c8 100644
      if (_activeSubTrack?.provider == 'Built in') return;
      final mine = sub.inLanguage(_builtIn, sub.preferredLang());
      final pick = mine.where((t) => !t.release.contains('Forced')).firstOrNull ?? mine.firstOrNull;
-@@ -2712,6 +2780,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2712,6 +2819,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      });
      await _playSource(src, at: _resumeAt);
      if (!mounted || id != _loadId) return;
@@ -1127,7 +1373,7 @@ index 4111547..a2941c8 100644
      if (widget.anime != null) {
        // the anime servers' subtitles (MegaPlay, ReCloud…) and your addons', together
        _fetchAddonSubs(id);
-@@ -2907,6 +2976,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2907,6 +3015,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    bool get _films => widget.server == null && _pick == null && widget.anime == null;
  
@@ -1180,7 +1426,7 @@ index 4111547..a2941c8 100644
    /// The other languages the source that's playing has, each on a link of its own (VidBolt can
    /// have twenty): one row per language, on the first of its links that hasn't failed. Movy's
    /// dubbed servers have their own rows.
-@@ -2940,32 +3055,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2940,32 +3094,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      return null;
    }
  
@@ -1257,14 +1503,14 @@ index 4111547..a2941c8 100644
 -    final found = await first.future;
 +
 +    found ??= await raceBatch(order.primary);
-     if (!mounted || id != _loadId || _userPicked) return;
-+    found ??= await raceBatch(order.fallback);
 +    if (!mounted || id != _loadId || _userPicked) return;
++    found ??= await raceBatch(order.fallback);
+     if (!mounted || id != _loadId || _userPicked) return;
 +
      if (found == null) {
        setState(() {
          _loadingSources = false;
-@@ -2976,31 +3122,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2976,31 +3161,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      setState(() {
        _loadingSources = false;
@@ -1322,7 +1568,7 @@ index 4111547..a2941c8 100644
    }
  
    int _subsSweep = -1; // the load whose subtitle servers were asked
-@@ -3027,10 +3182,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3027,10 +3221,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _subsSweep = id;
        unawaited(_sweepSubtitles(id));
      }
@@ -1344,7 +1590,7 @@ index 4111547..a2941c8 100644
        for (final t in _animeStreams[name]?.subtitles ?? const <sub.SubtitleTrack>[]) {
          if (seen.add(t.url)) all.add(t);
        }
-@@ -3045,13 +3209,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3045,13 +3248,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _loadSubtitles(id, all);
    }
  
@@ -1363,7 +1609,7 @@ index 4111547..a2941c8 100644
      if (found == null) {
        showToast(
          context,
-@@ -3068,6 +3233,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3068,6 +3272,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _source = i;
        });
        await _playSource(found, at: _resumeAt);
@@ -1372,7 +1618,7 @@ index 4111547..a2941c8 100644
        _useAnimeExtras(found, id);
      } else {
        _pickSource(i);
-@@ -3075,10 +3242,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3075,10 +3281,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    /// A server picked from the Sources list or a dubbed audio row, by name.
@@ -1385,7 +1631,7 @@ index 4111547..a2941c8 100644
      } else {
        final l = _session?.links.where((x) => x.source.scraper == null && x.name == name).firstOrNull;
        if (l != null) _tapLink(l);
-@@ -3152,6 +3319,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3152,6 +3358,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    int _subsPicked = -1; // the load whose subtitle was picked automatically
@@ -1393,7 +1639,7 @@ index 4111547..a2941c8 100644
  
    void _loadSubtitles(int id, List<sub.SubtitleTrack> tracks) {
      try {
-@@ -3160,21 +3328,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3160,21 +3367,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _subtitleTracks = _withStreamSubs(tracks);
          _subsLoading = false;
        });
@@ -1438,7 +1684,7 @@ index 4111547..a2941c8 100644
          }
        }
      } catch (_) {}
-@@ -3185,9 +3365,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3185,9 +3404,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// is picked (by you, or by a newer load). It used to try the first only, and one link that
    /// failed left a film with no subtitles while others in your language were in the list (which
    /// file comes first changes with which sites answered in time).
@@ -1450,7 +1696,7 @@ index 4111547..a2941c8 100644
      sub.SubtitleTrack? first;
      var tried = 0;
      for (final t in order) {
-@@ -3262,7 +3442,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3262,7 +3481,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      if (_isBuiltIn(url)) return; // waits for the file's own tracks (_pickBuiltIn)
      _restoreSub = null;
@@ -1468,7 +1714,7 @@ index 4111547..a2941c8 100644
      final track = listed ??
          sub.SubtitleTrack(
            id: '${r['id'] ?? url}',
-@@ -3275,7 +3464,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3275,7 +3503,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            translated: r['translated'] == true,
          );
      _subsChosen = true;
@@ -1477,7 +1723,7 @@ index 4111547..a2941c8 100644
      if (!mounted || id != _loadId || _activeSubTrack != null) return;
      // gone from where it came from: Settings' default, at no delay
      _subsChosen = false;
-@@ -3348,6 +3537,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3348,6 +3576,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            '${cues.isEmpty ? '' : ' from ${cues.first.start.toStringAsFixed(1)}s to ${cues.last.end.toStringAsFixed(1)}s'}, starts "${SubLog.clip(content, 50)}"');
        if (cues.isEmpty) SubLog.line('  WARNING: no lines could be read from it');
        final path = await _writeSub(track, content);
@@ -1488,7 +1734,7 @@ index 4111547..a2941c8 100644
        _subPath = path;
        _subRetried = null;
        final mpv = _player;
-@@ -3357,9 +3550,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3357,9 +3589,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          SubLog.line('  handed to ${_tvPlayer ? "the TV's player" : 'Media3'}: ${path.split(Platform.pathSeparator).last}');
        } else {
          await mpv.setProperty('sub-files', path);
@@ -1507,7 +1753,7 @@ index 4111547..a2941c8 100644
        }
        if (mounted) setState(() { _activeSubTrack = track; _subtitle = track.language; _cues = cues; });
        _autoSyncStart();
-@@ -4033,12 +4232,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4033,12 +4271,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _poke();
    }
  
@@ -1568,7 +1814,7 @@ index 4111547..a2941c8 100644
      final session = _session, l = _playingLink;
      if (session == null || l == null || l.stream != src) return false;
      session.giveUp(l, wholeSource: busy);
-@@ -4077,6 +4322,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4077,6 +4361,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        final session = _session, l = _playingLink, id = _loadId;
        // the best source was a dead link (a torrent is still finding peers, so it's left be)
        if (mounted && _pick != null && _torrent == null && seq == _openSeq && _player.state.duration == Duration.zero && _nextBest(id)) return;
@@ -1579,7 +1825,7 @@ index 4111547..a2941c8 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -5112,6 +5361,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5112,6 +5400,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (_zoom != 100) '$_zoom%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
@@ -1596,7 +1842,28 @@ index 4111547..a2941c8 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5397,6 +5656,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5161,6 +5459,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+       bindings: _typing
+           ? {const SingleActivator(LogicalKeyboardKey.escape): _keys.requestFocus}
+           : {
++        if (_pipOk) const SingleActivator(LogicalKeyboardKey.keyI, includeRepeats: false): _togglePip,
+         // Back: Escape, a remote's Back, a controller's B. Held, it is still one Back. (With
+         // a D-pad on a room's tile, Back is the room's: the tile does nothing with it.)
+         if (!(_tile && dpadNow)) ...{
+@@ -5322,6 +5621,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                           _IconBtn(icon: Icons.keyboard_arrow_down_rounded, tooltip: 'Minimize: keep watching in a small window (M)', size: 28, onTap: _minimize),
+                         const Spacer(),
+                         if (widget.party) const _VoiceButtons(),
++                        if (_pipOk)
++                          _IconBtn(
++                            icon: Icons.picture_in_picture_alt_rounded,
++                            tooltip: _touch ? 'Picture-in-picture' : 'Picture-in-picture (I)',
++                            onTap: _togglePip,
++                          ),
+                         if (_touch) _IconBtn(icon: Icons.lock_open_rounded, tooltip: 'Lock', onTap: () => _setLocked(true)),
+                       ])),
+                     ),
+@@ -5397,6 +5702,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -1606,7 +1873,7 @@ index 4111547..a2941c8 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5452,6 +5714,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +5760,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -1614,7 +1881,7 @@ index 4111547..a2941c8 100644
                        ),
                      ),
                    ),
-@@ -5719,6 +5982,225 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5719,6 +6028,226 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -1712,6 +1979,7 @@ index 4111547..a2941c8 100644
 +          ),
 +      ],
 +      soundControls: _soundControls(),
++      showAutoPip: _pipOk && !kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid),
 +      subtitleTracks: [
 +        for (final t in sub.inLanguage(_subtitleTracks, sub.preferredLang()))
 +          if (t.provider != 'Built in') t,
@@ -1840,7 +2108,7 @@ index 4111547..a2941c8 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5796,6 +6278,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6325,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -1848,7 +2116,7 @@ index 4111547..a2941c8 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5818,38 +6301,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6348,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -1888,7 +2156,7 @@ index 4111547..a2941c8 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5988,6 +6440,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5988,6 +6487,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
@@ -1898,10 +2166,10 @@ index 4111547..a2941c8 100644
    };
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..97add0d
+index 0000000..58eaf31
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,716 @@
+@@ -0,0 +1,764 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
@@ -2615,6 +2883,54 @@ index 0000000..97add0d
 +      expect(find.text('English'), findsOneWidget);
 +      expect(find.text('Spanish'), findsWidgets);
 +      expect(find.text('Saved default · not available on this episode'), findsOneWidget);
++    });
++
++    testWidgets('Auto PiP toggle updates AppSettings.autoPip live and PipActiveOverlay exits PiP', (tester) async {
++      AppSettings.autoPip.set(true);
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: ThemeData.dark(),
++          home: Scaffold(
++            body: SizedBox(
++              width: 580,
++              height: 440,
++              child: DefaultsPane(
++                serverSetting: AppSettings.animePreferredServer,
++                audioSetting: AppSettings.animeAudio,
++                subtitleSetting: AppSettings.animeCaptionProvider,
++                showAutoPip: true,
++                servers: const [
++                  (id: 'MegaPlay', name: 'MegaPlay', audio: null, note: 'Sub'),
++                ],
++              ),
++            ),
++          ),
++        ),
++      );
++      await settleFrames(tester);
++
++      expect(find.text('Auto PiP'), findsOneWidget);
++      expect(find.text('On'), findsOneWidget);
++      await tester.tap(find.text('Auto PiP'));
++      await settleFrames(tester);
++      expect(AppSettings.autoPip.value, isFalse);
++      expect(find.text('Off'), findsOneWidget);
++
++      var exited = false;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: ThemeData.dark(),
++          home: Scaffold(
++            body: PipActiveOverlay(onExit: () => exited = true),
++          ),
++        ),
++      );
++      await settleFrames(tester);
++
++      expect(find.text('Playing in Picture-in-Picture'), findsOneWidget);
++      await tester.tap(find.text('Return to player'));
++      await settleFrames(tester);
++      expect(exited, isTrue);
 +    });
 +  });
 +}

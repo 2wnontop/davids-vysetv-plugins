@@ -32,6 +32,7 @@ Open the player settings and go to **Defaults** (on a TV remote, press the bookm
 - **Audio**: sets your default language (Japanese, English, etc.) and lets you switch audio tracks on the current video.
 - **Subtitle Source**: picks the exact subtitle track you want, or sets subtitles to Auto or Off.
 - **Sound**: audio sync, channels, volume levelling, and passthrough all in one place.
+- **Picture-in-Picture toggle**: one-tap PiP button in the top-right corner of the player (or press **`I`** on desktop) to pop the video in and out of a floating window, plus an **Auto PiP** toggle inside Defaults.
 
 Works for both anime and regular movies/shows, saved separately so they don't overwrite each other. Changes apply right away and carry over to the next episode.
 
