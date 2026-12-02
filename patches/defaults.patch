@@ -216,7 +216,7 @@ index a8419ad..9abf068 100644
  
  const _card = '''
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 385103e..f5c278d 100644
+index 385103e..657fe92 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
 @@ -115,6 +115,18 @@ class AppSettings {
@@ -238,20 +238,21 @@ index 385103e..f5c278d 100644
    // Stremio addons you installed (JSON list; their links can hold your debrid keys, so they
    // travel only to your own account)
    static final addons = Setting<String>('addons.list', '[]');
-@@ -122,6 +134,7 @@ class AppSettings {
+@@ -122,6 +134,8 @@ class AppSettings {
    // Playback
    static final streamingMode = Setting<bool>('play.streaming', true);
    static final autoNext = Setting<bool>('play.autoNext', true);
 +  static final autoNextSeconds = Setting<int>('play.autoNextSeconds', 10);
++  static final contentWarning = Setting<bool>('play.contentWarning', true);
    static final autoplayBest = Setting<bool>('play.autoplayBest', false);
    // Your own order for it (AutoplayOrder): its steps as JSON, '' for the built-in order; and
    // whether something outside your steps may play when none of them has a source
-@@ -290,14 +303,14 @@ class AppSettings {
+@@ -290,14 +304,14 @@ class AppSettings {
    static List<Setting<Object?>> get _all => [
          displayName, avatarUrl, avatarLabel, themeId, themeMode, themeStyle, phoneNav, uiScale, navOrder, navOff,
          homeCards, homeCardSize, homeHero, homeCategories, homeLogos, homeNames,
 -        addons, streamingMode, autoNext, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
-+        addons, streamingMode, autoNext, autoNextSeconds, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
++        addons, streamingMode, autoNext, autoNextSeconds, contentWarning, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
          traktScrobble, traktList, traktHistory,
          subtitleLanguage, autoSyncSubtitles, subtitleSize, subtitleColor,
          subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
@@ -263,7 +264,7 @@ index 385103e..f5c278d 100644
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
          dns, dnsUrl, discord, discordTitles,
-@@ -309,6 +322,10 @@ class AppSettings {
+@@ -309,6 +323,10 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
@@ -274,7 +275,7 @@ index 385103e..f5c278d 100644
    }
  
    static void _save(String key, Object? v) {
-@@ -341,6 +358,7 @@ class AppSettings {
+@@ -341,6 +359,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -282,6 +283,400 @@ index 385103e..f5c278d 100644
        s.set(v);
      } catch (_) {
        // wrong type from an older build: keep ours
+diff --git a/lib/data/catalog/content_warning.dart b/lib/data/catalog/content_warning.dart
+new file mode 100644
+index 0000000..0cb2305
+--- /dev/null
++++ b/lib/data/catalog/content_warning.dart
+@@ -0,0 +1,388 @@
++import '../anime/anilist.dart';
++import 'tmdb.dart';
++
++enum AdvisorySeverity {
++  none,
++  mild,
++  moderate,
++  severe;
++
++  String get label => switch (this) {
++        AdvisorySeverity.none => 'none',
++        AdvisorySeverity.mild => 'mild',
++        AdvisorySeverity.moderate => 'moderate',
++        AdvisorySeverity.severe => 'severe',
++      };
++}
++
++enum AdvisoryCategory {
++  violence('VIOLENCE'),
++  profanity('PROFANITY'),
++  nudity('NUDITY'),
++  alcoholDrugs('ALCOHOL/DRUGS');
++
++  const AdvisoryCategory(this.label);
++  final String label;
++}
++
++class ContentWarning {
++  const ContentWarning({this.rating, required this.levels});
++
++  final String? rating;
++  final Map<AdvisoryCategory, AdvisorySeverity> levels;
++
++  AdvisorySeverity levelOf(AdvisoryCategory category) => levels[category] ?? AdvisorySeverity.none;
++
++  List<({AdvisoryCategory category, AdvisorySeverity severity})> get activeEntries => [
++        for (final category in AdvisoryCategory.values)
++          if (levelOf(category) != AdvisorySeverity.none) (category: category, severity: levelOf(category)),
++      ];
++
++  bool get isEmpty => activeEntries.isEmpty;
++}
++
++/// Derives Netflix-style content advisories (Violence, Profanity, Nudity, Alcohol/Drugs) from
++/// official TMDB certifications, rating descriptors, keywords, genres, or AniList crowd-voted tags.
++class ContentWarningResolver {
++  static AdvisorySeverity _max(AdvisorySeverity a, AdvisorySeverity b) => a.index >= b.index ? a : b;
++  static AdvisorySeverity _min(AdvisorySeverity a, AdvisorySeverity b) => a.index <= b.index ? a : b;
++
++  /// Age tier from official certifications:
++  /// 0 = all ages (G/TV-G/TV-Y), 1 = mild (PG/TV-PG/TV-Y7), 2 = teen (PG-13/TV-14/12A),
++  /// 3 = mature (R/TV-MA/15/16/18), 4 = explicit (NC-17/X), null = unknown.
++  static int? _ratingTier(String? raw) {
++    if (raw == null) return null;
++    final c = raw.trim().toUpperCase();
++    if (c.isEmpty || c == 'NR' || c == 'NOT RATED' || c == 'UNRATED') return null;
++    switch (c) {
++      case 'G':
++      case 'TV-Y':
++      case 'TV-G':
++      case 'U':
++      case 'AL':
++      case '0':
++        return 0;
++      case 'PG':
++      case 'TV-Y7':
++      case 'TV-Y7-FV':
++      case 'TV-PG':
++      case '6':
++      case '7':
++      case '9':
++      case 'APTA':
++        return 1;
++      case 'PG-13':
++      case 'TV-14':
++      case '12':
++      case '12A':
++      case '13':
++      case '14':
++      case '14A':
++      case 'M':
++      case 'PG13':
++        return 2;
++      case 'R':
++      case 'TV-MA':
++      case '15':
++      case '16':
++      case '18':
++      case '18+':
++      case '18A':
++      case 'MA':
++      case 'MA15+':
++      case 'R18+':
++      case 'R-15':
++      case 'R15+':
++        return 3;
++      case 'NC-17':
++      case 'X':
++      case 'XXX':
++        return 4;
++    }
++    if (c.startsWith('TV-MA') || c.startsWith('MA')) return 3;
++    if (c.startsWith('TV-14')) return 2;
++    if (c.startsWith('TV-PG') || c.startsWith('TV-Y7')) return 1;
++    if (c.startsWith('TV-G') || c.startsWith('TV-Y')) return 0;
++    return null;
++  }
++
++  static AdvisorySeverity _capForTier(int? tier, {required bool explicitDescriptor}) => switch (tier) {
++        0 => explicitDescriptor ? AdvisorySeverity.mild : AdvisorySeverity.none,
++        1 => explicitDescriptor ? AdvisorySeverity.moderate : AdvisorySeverity.mild,
++        2 => AdvisorySeverity.moderate,
++        3 || 4 => AdvisorySeverity.severe,
++        _ => AdvisorySeverity.severe,
++      };
++
++  static const _violenceSevere = [
++    'gore', 'splatter', 'torture', 'extreme violence', 'graphic violence', 'bloody violence',
++    'brutality', 'massacre', 'slasher', 'beheading', 'dismemberment', 'cannibalism',
++    'serial killer', 'bloodbath', 'sadism', 'ultra violence', 'body horror', 'gory', 'decapitation',
++  ];
++  static const _violenceModerate = [
++    'violence', 'murder', 'blood', 'gunfight', 'shootout', 'assassination', 'hitman', 'gangster',
++    'cartel', 'mafia', 'war', 'combat', 'terrorism', 'hostage', 'kidnapping', 'revenge', 'zombie',
++    'vampire', 'homicide', 'police brutality', 'sword fight', 'martial arts', 'prison', 'crime',
++    'battle', 'monster', 'werewolf', 'demon', 'apocalypse', 'dystopia', 'assassin', 'mercenary',
++    'vigilante', 'home invasion', 'gang', 'stalker', 'killer', 'fighting',
++  ];
++  static const _violenceMild = [
++    'fight', 'action', 'chase', 'explosion', 'danger', 'peril', 'superhero', 'spy', 'heist',
++    'duel', 'weapon', 'gun', 'threat', 'frightening', 'scary', 'suspense',
++  ];
++
++  static const _profanitySevere = [
++    'pervasive language', 'extreme profanity', 'vulgarity', 'obscene', 'foul language',
++    'strong language', 'very strong language', 'explicit language',
++  ];
++  static const _profanityModerate = [
++    'profanity', 'swearing', 'coarse language', 'bad language', 'language', 'crude humor',
++    'raunchy', 'dark comedy', 'stand-up comedy', 'gangster', 'cartel', 'mafia', 'prison',
++    'hip-hop', 'rap', 'satire', 'crude',
++  ];
++  static const _profanityMild = [
++    'mild language', 'sarcasm', 'slang', 'banter', 'college', 'high school', 'workplace',
++  ];
++
++  static const _nuditySevere = [
++    'full frontal nudity', 'explicit sex', 'graphic nudity', 'strong sexual content',
++    'pornography', 'orgy', 'bdsm', 'erotica', 'hardcore', 'hentai', 'graphic sex',
++  ];
++  static const _nudityModerate = [
++    'nudity', 'female nudity', 'male nudity', 'topless', 'sex', 'sexual content', 'sexuality',
++    'erotic', 'strip club', 'stripper', 'prostitution', 'prostitute', 'brothel', 'sex scene',
++    'ecchi', 'steamy', 'brief nudity', 'sexual violence',
++  ];
++  static const _nudityMild = [
++    'mild sex', 'sensual', 'seduction', 'affair', 'infidelity', 'romance', 'kissing', 'passion',
++    'love triangle', 'bikini', 'sexual humor', 'innuendo', 'suggestive',
++  ];
++
++  static const _substanceSevere = [
++    'drug cartel', 'drug trafficking', 'drug lord', 'meth', 'methamphetamine', 'heroin', 'cocaine',
++    'crack cocaine', 'overdose', 'drug abuse', 'drug addiction', 'hard drugs', 'opioid',
++    'fentanyl', 'narcotics', 'pervasive drug use',
++  ];
++  static const _substanceModerate = [
++    'drugs', 'drug', 'drug use', 'drug dealing', 'drug dealer', 'marijuana', 'weed', 'cannabis',
++    'stoner', 'lsd', 'ecstasy', 'psychedelic', 'alcoholism', 'alcoholic', 'binge drinking',
++    'rehab', 'substance abuse', 'addiction', 'moonshine', 'bootlegging', 'alcohol abuse',
++  ];
++  static const _substanceMild = [
++    'alcohol', 'drinking', 'drunk', 'bar', 'pub', 'tavern', 'wine', 'beer', 'whiskey', 'cocktail',
++    'party', 'hangover', 'smoking', 'cigarette', 'cigar', 'tobacco', 'vaping', 'nightclub',
++  ];
++
++  static bool _matchesAny(String text, List<String> terms) {
++    for (final term in terms) {
++      if (text == term || RegExp('(?:^|\\b)${RegExp.escape(term)}(?:\\b|\$)').hasMatch(text)) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  static void _applySignals(
++    Map<AdvisoryCategory, AdvisorySeverity> levels,
++    Iterable<String> phrases, {
++    required bool allowSevere,
++  }) {
++    for (final raw in phrases) {
++      final t = raw.toLowerCase().trim();
++      if (t.isEmpty) continue;
++
++      void bump(AdvisoryCategory c, AdvisorySeverity s) {
++        final effective = !allowSevere && s == AdvisorySeverity.severe ? AdvisorySeverity.moderate : s;
++        levels[c] = _max(levels[c] ?? AdvisorySeverity.none, effective);
++      }
++
++      if (_matchesAny(t, _violenceSevere)) {
++        bump(AdvisoryCategory.violence, AdvisorySeverity.severe);
++      } else if (_matchesAny(t, _violenceModerate)) {
++        bump(AdvisoryCategory.violence, AdvisorySeverity.moderate);
++      } else if (_matchesAny(t, _violenceMild)) {
++        bump(AdvisoryCategory.violence, AdvisorySeverity.mild);
++      }
++
++      if (_matchesAny(t, _profanitySevere)) {
++        bump(AdvisoryCategory.profanity, AdvisorySeverity.severe);
++      } else if (_matchesAny(t, _profanityModerate)) {
++        bump(AdvisoryCategory.profanity, AdvisorySeverity.moderate);
++      } else if (_matchesAny(t, _profanityMild)) {
++        bump(AdvisoryCategory.profanity, AdvisorySeverity.mild);
++      }
++
++      if (_matchesAny(t, _nuditySevere)) {
++        bump(AdvisoryCategory.nudity, AdvisorySeverity.severe);
++      } else if (_matchesAny(t, _nudityModerate)) {
++        bump(AdvisoryCategory.nudity, AdvisorySeverity.moderate);
++      } else if (_matchesAny(t, _nudityMild)) {
++        bump(AdvisoryCategory.nudity, AdvisorySeverity.mild);
++      }
++
++      if (_matchesAny(t, _substanceSevere)) {
++        bump(AdvisoryCategory.alcoholDrugs, AdvisorySeverity.severe);
++      } else if (_matchesAny(t, _substanceModerate)) {
++        bump(AdvisoryCategory.alcoholDrugs, AdvisorySeverity.moderate);
++      } else if (_matchesAny(t, _substanceMild)) {
++        bump(AdvisoryCategory.alcoholDrugs, AdvisorySeverity.mild);
++      }
++    }
++  }
++
++  static ContentWarning fromTmdb(MediaDetails d) {
++    final levels = <AdvisoryCategory, AdvisorySeverity>{
++      for (final c in AdvisoryCategory.values) c: AdvisorySeverity.none,
++    };
++
++    final tier = _ratingTier(d.certification);
++    final genres = {for (final g in d.genres) g.toLowerCase()};
++    final hasDescriptor = <AdvisoryCategory>{};
++
++    // 1. Official TMDB rating descriptors (MPAA / TV / Kijkwijzer / BBFC / AU).
++    if (d.ratingDescriptors.isNotEmpty) {
++      final before = Map<AdvisoryCategory, AdvisorySeverity>.from(levels);
++      _applySignals(levels, d.ratingDescriptors, allowSevere: true);
++      for (final c in AdvisoryCategory.values) {
++        if (levels[c] != before[c]) hasDescriptor.add(c);
++      }
++    }
++
++    // 2. Crowdsourced TMDB keywords (movies and TV).
++    final kwStrings = [for (final k in d.keywords) k.name];
++    _applySignals(levels, kwStrings, allowSevere: tier == null || tier >= 3);
++
++    // 3. Overview check for strong explicit terms when keywords are sparse.
++    if (d.media.overview.isNotEmpty) {
++      final overview = d.media.overview.toLowerCase();
++      if (_matchesAny(overview, const ['serial killer', 'massacre', 'bloody', 'gore', 'torture', 'murder', 'assassin', 'cartel', 'war'])) {
++        levels[AdvisoryCategory.violence] = _max(levels[AdvisoryCategory.violence]!, AdvisorySeverity.moderate);
++      }
++      if (_matchesAny(overview, const ['drug lord', 'meth', 'cocaine', 'heroin', 'cartel', 'drug dealer', 'overdose', 'addiction', 'alcoholic'])) {
++        levels[AdvisoryCategory.alcoholDrugs] = _max(levels[AdvisoryCategory.alcoholDrugs]!, AdvisorySeverity.moderate);
++      }
++      if (_matchesAny(overview, const ['strip club', 'prostitute', 'brothel', 'erotic', 'nudity'])) {
++        levels[AdvisoryCategory.nudity] = _max(levels[AdvisoryCategory.nudity]!, AdvisorySeverity.moderate);
++      }
++    }
++
++    // 4. Genre & official age-rating baseline calibration.
++    final violentGenre = genres.any((g) => const {'horror', 'war', 'crime', 'action', 'action & adventure', 'thriller', 'western'}.contains(g));
++    final horrorOrWar = genres.any((g) => const {'horror', 'war'}.contains(g));
++    final dramaOrComedy = genres.any((g) => const {'drama', 'comedy', 'crime', 'thriller', 'mystery'}.contains(g));
++    final romanceGenre = genres.contains('romance');
++
++    if (tier != null) {
++      if (tier >= 3) {
++        if (violentGenre) {
++          levels[AdvisoryCategory.violence] = _max(
++            levels[AdvisoryCategory.violence]!,
++            horrorOrWar ? AdvisorySeverity.severe : AdvisorySeverity.moderate,
++          );
++        }
++        if (violentGenre || dramaOrComedy) {
++          levels[AdvisoryCategory.profanity] = _max(levels[AdvisoryCategory.profanity]!, AdvisorySeverity.moderate);
++        }
++        if (romanceGenre || genres.contains('horror')) {
++          levels[AdvisoryCategory.nudity] = _max(levels[AdvisoryCategory.nudity]!, AdvisorySeverity.mild);
++        }
++        if (genres.contains('crime') || genres.contains('drama') || genres.contains('comedy')) {
++          levels[AdvisoryCategory.alcoholDrugs] = _max(levels[AdvisoryCategory.alcoholDrugs]!, AdvisorySeverity.mild);
++        }
++        if (tier == 4) {
++          levels[AdvisoryCategory.nudity] = _max(levels[AdvisoryCategory.nudity]!, AdvisorySeverity.severe);
++        }
++      } else if (tier == 2) {
++        if (violentGenre) {
++          levels[AdvisoryCategory.violence] = _max(levels[AdvisoryCategory.violence]!, AdvisorySeverity.moderate);
++        }
++        if (violentGenre || dramaOrComedy) {
++          levels[AdvisoryCategory.profanity] = _max(levels[AdvisoryCategory.profanity]!, AdvisorySeverity.mild);
++        }
++        if (genres.contains('crime') || genres.contains('drama')) {
++          levels[AdvisoryCategory.alcoholDrugs] = _max(levels[AdvisoryCategory.alcoholDrugs]!, AdvisorySeverity.mild);
++        }
++      } else if (tier == 1) {
++        if (violentGenre || genres.contains('adventure') || genres.contains('sci-fi') || genres.contains('fantasy')) {
++          levels[AdvisoryCategory.violence] = _max(levels[AdvisoryCategory.violence]!, AdvisorySeverity.mild);
++        }
++      }
++    } else if (violentGenre && levels[AdvisoryCategory.violence] == AdvisorySeverity.none) {
++      levels[AdvisoryCategory.violence] = AdvisorySeverity.mild;
++    }
++
++    // 5. Enforce rating-tier ceiling so PG/G titles never over-report.
++    for (final c in AdvisoryCategory.values) {
++      final cap = _capForTier(tier, explicitDescriptor: hasDescriptor.contains(c));
++      levels[c] = _min(levels[c]!, cap);
++    }
++
++    // Family / Kids titles with G/TV-Y/TV-G and no explicit descriptor stay clean.
++    if (tier == 0 && hasDescriptor.isEmpty) {
++      for (final c in AdvisoryCategory.values) {
++        levels[c] = AdvisorySeverity.none;
++      }
++    }
++
++    return ContentWarning(rating: d.certification, levels: levels);
++  }
++
++  static ContentWarning fromAnime(Anime a) {
++    final levels = <AdvisoryCategory, AdvisorySeverity>{
++      for (final c in AdvisoryCategory.values) c: AdvisorySeverity.none,
++    };
++
++    AdvisorySeverity byRank(int rank) => rank >= 75
++        ? AdvisorySeverity.severe
++        : (rank >= 45 ? AdvisorySeverity.moderate : AdvisorySeverity.mild);
++
++    void bump(AdvisoryCategory c, AdvisorySeverity s) {
++      levels[c] = _max(levels[c]!, s);
++    }
++
++    final genres = {for (final g in a.genres) g.toLowerCase()};
++    if (a.isAdult || genres.contains('hentai')) {
++      bump(AdvisoryCategory.nudity, AdvisorySeverity.severe);
++    }
++    if (genres.contains('ecchi')) {
++      bump(AdvisoryCategory.nudity, AdvisorySeverity.moderate);
++    }
++    if (genres.contains('horror')) {
++      bump(AdvisoryCategory.violence, AdvisorySeverity.moderate);
++    } else if (genres.contains('action') || genres.contains('thriller')) {
++      bump(AdvisoryCategory.violence, AdvisorySeverity.mild);
++    }
++
++    for (final tag in a.tags) {
++      final name = tag.name.toLowerCase().trim();
++      final sev = byRank(tag.rank);
++      if (const {'gore', 'body horror', 'torture', 'cannibalism', 'guillotine', 'murder', 'assassins', 'war', 'terrorism', 'crime', 'mafia', 'yakuza', 'guns', 'swordplay', 'martial arts', 'battle royale', 'survival', 'revenge', 'death game'}.contains(name)) {
++        final isHeavy = const {'gore', 'body horror', 'torture', 'cannibalism', 'guillotine'}.contains(name);
++        bump(AdvisoryCategory.violence, isHeavy ? sev : _min(sev, AdvisorySeverity.moderate));
++      }
++      if (const {'nudity', 'ecchi', 'hentai', 'sex', 'prostitution', 'erotic', 'fanservice', 'netorare', 'bondage'}.contains(name)) {
++        final isHeavy = const {'nudity', 'hentai', 'sex', 'bondage'}.contains(name);
++        bump(AdvisoryCategory.nudity, isHeavy ? sev : _min(sev, AdvisorySeverity.moderate));
++      }
++      if (const {'drugs', 'alcohol', 'smoking', 'substance abuse'}.contains(name)) {
++        bump(AdvisoryCategory.alcoholDrugs, name == 'smoking' ? AdvisorySeverity.mild : sev);
++      }
++      if (const {'language', 'profanity', 'delinquents', 'gangs', 'crime', 'mafia', 'yakuza'}.contains(name)) {
++        bump(AdvisoryCategory.profanity, name == 'language' || name == 'profanity' ? sev : AdvisorySeverity.mild);
++      }
++    }
++
++    String? rating;
++    if (a.isAdult || genres.contains('hentai')) {
++      rating = '18+';
++    } else if (levels.values.any((s) => s == AdvisorySeverity.severe)) {
++      rating = 'TV-MA';
++    } else if (levels.values.any((s) => s == AdvisorySeverity.moderate)) {
++      rating = 'TV-14';
++    } else if (levels.values.any((s) => s == AdvisorySeverity.mild)) {
++      rating = 'TV-PG';
++    }
++
++    return ContentWarning(rating: rating, levels: levels);
++  }
++}
 diff --git a/lib/data/catalog/discover.dart b/lib/data/catalog/discover.dart
 index a8f8232..9beb9b1 100644
 --- a/lib/data/catalog/discover.dart
@@ -1034,7 +1429,7 @@ index 0000000..29cbed3
 +  }
 +}
 diff --git a/lib/data/catalog/tmdb.dart b/lib/data/catalog/tmdb.dart
-index dfbef64..b8cf788 100644
+index dfbef64..02ec6ff 100644
 --- a/lib/data/catalog/tmdb.dart
 +++ b/lib/data/catalog/tmdb.dart
 @@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
@@ -1045,11 +1440,13 @@ index dfbef64..b8cf788 100644
  import 'meta_addons.dart';
  import 'tmdb_key.dart';
  
-@@ -214,7 +215,7 @@ class Tmdb {
+@@ -213,8 +214,8 @@ class Tmdb {
+     if (m.anime) throw UnsupportedError('${m.title} is an AniList title');
      final json = await _get('/${m.isTv ? 'tv' : 'movie'}/${m.id}', {
        'append_to_response': m.isTv
-           ? 'credits,videos,recommendations,similar,content_ratings'
+-          ? 'credits,videos,recommendations,similar,content_ratings'
 -          : 'credits,videos,recommendations,similar,release_dates',
++          ? 'credits,videos,recommendations,similar,content_ratings,keywords'
 +          : 'credits,videos,recommendations,similar,release_dates,keywords',
      });
      return MediaDetails.fromJson(m, json);
@@ -1123,7 +1520,7 @@ index dfbef64..b8cf788 100644
  class MediaDetails {
    const MediaDetails({
      required this.media,
-@@ -478,7 +534,10 @@ class MediaDetails {
+@@ -478,7 +534,11 @@ class MediaDetails {
      this.seasons = const [],
      this.videos = const [],
      this.recommendations = const [],
@@ -1131,10 +1528,11 @@ index dfbef64..b8cf788 100644
      this.parts = const [],
 +    this.collection,
 +    this.keywords = const [],
++    this.ratingDescriptors = const [],
    });
  
    final Media media;
-@@ -505,11 +564,18 @@ class MediaDetails {
+@@ -505,11 +565,21 @@ class MediaDetails {
    final List<Season> seasons;
    final List<Video> videos;
    final List<Media> recommendations;
@@ -1147,13 +1545,16 @@ index dfbef64..b8cf788 100644
 +  /// TMDB movie collection metadata (`belongs_to_collection`), when present on a movie.
 +  final MediaCollection? collection;
 +
-+  /// TMDB movie keywords, used to match franchise crossovers cleanly.
++  /// TMDB keywords, used for franchise crossover matching and content advisories.
 +  final List<MediaKeyword> keywords;
++
++  /// Official TMDB rating descriptors from release_dates / content_ratings when available.
++  final List<String> ratingDescriptors;
 +
    Video? get trailer => videos.firstOrNull;
  
    factory MediaDetails.fromJson(Media base, Map<String, dynamic> j) {
-@@ -524,8 +590,26 @@ class MediaDetails {
+@@ -524,21 +594,68 @@ class MediaDetails {
  
      List<Media> titles(Object? block) =>
          maps(obj(block)['results']).map((r) => Media.fromJson(r, tv: tv)).where((m) => m.posterPath != null).toList();
@@ -1172,16 +1573,66 @@ index dfbef64..b8cf788 100644
 +    final collection = !tv && colJson is Map && colJson['id'] is int
 +        ? MediaCollection.fromJson(colJson.cast<String, dynamic>())
 +        : null;
-+    final keywords = !tv
-+        ? maps(obj(j['keywords'])['keywords'])
-+            .where((k) => k['id'] is int && (k['name'] as String?)?.isNotEmpty == true)
-+            .map(MediaKeyword.fromJson)
-+            .toList()
-+        : const <MediaKeyword>[];
++    final rawKeywords = tv ? obj(j['keywords'])['results'] : obj(j['keywords'])['keywords'];
++    final keywords = maps(rawKeywords)
++        .where((k) => k['id'] is int && (k['name'] as String?)?.isNotEmpty == true)
++        .map(MediaKeyword.fromJson)
++        .toList();
  
      String? certification;
++    final descriptorSet = <String>{};
      if (tv) {
-@@ -565,13 +649,16 @@ class MediaDetails {
+-      certification = maps(obj(j['content_ratings'])['results'])
+-          .where((r) => r['iso_3166_1'] == 'US')
+-          .map((r) => r['rating'] as String?)
++      final ratings = maps(obj(j['content_ratings'])['results']);
++      String? pickRating(String country) => ratings
++          .where((r) => r['iso_3166_1'] == country)
++          .map((r) => ((r['rating'] ?? '') as String).trim())
++          .where((s) => s.isNotEmpty)
+           .firstOrNull;
++      for (final cc in const ['US', 'GB', 'AU', 'CA', 'DE', 'NL']) {
++        certification = pickRating(cc);
++        if (certification != null) break;
++      }
++      for (final r in ratings) {
++        final ds = (r['descriptors'] as List?) ?? const [];
++        for (final item in ds) {
++          final s = '$item'.trim();
++          if (s.isNotEmpty) descriptorSet.add(s);
++        }
++      }
+     } else {
+-      final us = maps(obj(j['release_dates'])['results']).where((r) => r['iso_3166_1'] == 'US').firstOrNull;
+-      certification = maps(us?['release_dates'])
+-          .map((d) => (d['certification'] ?? '') as String)
+-          .where((c) => c.isNotEmpty)
+-          .firstOrNull;
++      final regions = maps(obj(j['release_dates'])['results']);
++      String? pickCert(String country) {
++        final match = regions.where((r) => r['iso_3166_1'] == country).firstOrNull;
++        return maps(match?['release_dates'])
++            .map((d) => ((d['certification'] ?? '') as String).trim())
++            .where((c) => c.isNotEmpty)
++            .firstOrNull;
++      }
++      for (final cc in const ['US', 'GB', 'AU', 'CA', 'DE', 'NL']) {
++        certification = pickCert(cc);
++        if (certification != null) break;
++      }
++      for (final region in regions) {
++        for (final rel in maps(region['release_dates'])) {
++          final ds = (rel['descriptors'] as List?) ?? const [];
++          for (final item in ds) {
++            final s = '$item'.trim();
++            if (s.isNotEmpty) descriptorSet.add(s);
++          }
++        }
++      }
+     }
+ 
+     final runtime = tv
+@@ -565,13 +682,16 @@ class MediaDetails {
          posterPath: (j['poster_path'] as String?) ?? base.posterPath,
          backdropPath: (j['backdrop_path'] as String?) ?? base.backdropPath,
          rating: (j['vote_average'] as num?)?.toDouble() ?? base.rating,
@@ -1201,21 +1652,22 @@ index dfbef64..b8cf788 100644
        tagline: (j['tagline'] as String?)?.trim().isEmpty == true ? null : j['tagline'] as String?,
        certification: certification,
        directors: tv
-@@ -596,6 +683,9 @@ class MediaDetails {
+@@ -596,6 +716,10 @@ class MediaDetails {
        seasons: maps(j['seasons']).where((s) => (s['season_number'] as int? ?? 0) > 0).map(Season.fromJson).toList(),
        videos: videos.take(12).toList(),
        recommendations: recs,
 +      similar: sim,
 +      collection: collection,
 +      keywords: keywords,
++      ratingDescriptors: descriptorSet.toList(),
      );
    }
  }
 diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
-index ad30a57..a67dc06 100644
+index ad30a57..703c19d 100644
 --- a/lib/data/phone_edit/phone_settings.dart
 +++ b/lib/data/phone_edit/phone_settings.dart
-@@ -1032,6 +1032,12 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
+@@ -1032,6 +1032,13 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
        ),
        _Toggle(AppSettings.p2pStreaming, 'P2P streaming', 'Play torrent sources. You connect directly to other people, who can see your IP address'),
        _Toggle(AppSettings.autoNext, 'Auto next episode', 'Play the next episode when one ends'),
@@ -1225,6 +1677,7 @@ index ad30a57..a67dc06 100644
 +        [for (final s in const [5, 10, 15, 20, 30, 60]) (s, '${s}s')],
 +        sub: 'Wait before playing the next episode',
 +      ),
++      _Toggle(AppSettings.contentWarning, 'Content warning', 'Show advisory (violence, profanity, nudity, alcohol/drugs) when playback starts'),
        _Toggle(AppSettings.autoSubtitles, 'Auto-enable subtitles', 'Turn on captions in your language when a video starts'),
        _Choice<int>(AppSettings.seekSeconds, 'Seek amount', [for (final s in const [5, 10, 15, 30]) (s, '${s}s')], sub: 'Per skip, with left and right in the player'),
        _Group('Skip buttons the player offers'),
@@ -1983,6 +2436,179 @@ index ff67fe5..07079ef 100644
  class _Chip extends StatelessWidget {
    const _Chip({required this.label, required this.selected, required this.onTap, this.icon});
    final String label;
+diff --git a/lib/screens/player/content_warning_overlay.dart b/lib/screens/player/content_warning_overlay.dart
+new file mode 100644
+index 0000000..47c2010
+--- /dev/null
++++ b/lib/screens/player/content_warning_overlay.dart
+@@ -0,0 +1,167 @@
++import 'package:flutter/material.dart';
++
++import '../../core/theme.dart';
++import '../../data/catalog/content_warning.dart';
++
++/// Netflix-style top-left content advisory banner shown briefly when video playback starts.
++class ContentWarningOverlay extends StatelessWidget {
++  const ContentWarningOverlay({
++    super.key,
++    required this.warning,
++    required this.visible,
++    this.compact = false,
++  });
++
++  final ContentWarning? warning;
++  final bool visible;
++  final bool compact;
++
++  static Color _severityColor(AdvisorySeverity s) => switch (s) {
++        AdvisorySeverity.none => const Color(0xFF9CA3AF),
++        AdvisorySeverity.mild => const Color(0xFFF5C451),
++        AdvisorySeverity.moderate => const Color(0xFFFB923C),
++        AdvisorySeverity.severe => const Color(0xFFF87171),
++      };
++
++  @override
++  Widget build(BuildContext context) {
++    final w = warning;
++    final entries = w?.activeEntries ?? const [];
++    final show = visible && entries.isNotEmpty;
++    final width = compact ? 236.0 : 272.0;
++
++    return IgnorePointer(
++      child: AnimatedOpacity(
++        opacity: show ? 1 : 0,
++        duration: Duration(milliseconds: show ? 320 : 500),
++        curve: show ? Curves.easeOutCubic : Curves.easeInCubic,
++        child: AnimatedSlide(
++          offset: show ? Offset.zero : const Offset(-0.05, 0),
++          duration: Duration(milliseconds: show ? 320 : 500),
++          curve: Curves.easeOutCubic,
++          child: entries.isEmpty
++              ? const SizedBox.shrink()
++              : Container(
++                  width: width,
++                  decoration: BoxDecoration(
++                    color: const Color(0xCC090B11),
++                    borderRadius: BorderRadius.circular(10),
++                    border: Border.all(color: Colors.white.withValues(alpha: .11)),
++                    boxShadow: [
++                      BoxShadow(
++                        color: Colors.black.withValues(alpha: .48),
++                        blurRadius: 18,
++                        offset: const Offset(0, 6),
++                      ),
++                    ],
++                  ),
++                  child: ClipRRect(
++                    borderRadius: BorderRadius.circular(9),
++                    child: IntrinsicHeight(
++                      child: Row(
++                        crossAxisAlignment: CrossAxisAlignment.stretch,
++                        children: [
++                          Container(width: 3.5, color: VyseColors.accent),
++                          Expanded(
++                            child: Padding(
++                              padding: EdgeInsets.fromLTRB(
++                                compact ? 11 : 14,
++                                compact ? 9 : 11,
++                                compact ? 12 : 15,
++                                compact ? 10 : 12,
++                              ),
++                              child: Column(
++                                mainAxisSize: MainAxisSize.min,
++                                crossAxisAlignment: CrossAxisAlignment.stretch,
++                                children: [
++                                  Row(
++                                    children: [
++                                      Expanded(
++                                        child: Text(
++                                          'CONTENT WARNING',
++                                          style: TextStyle(
++                                            fontSize: compact ? 10 : 10.5,
++                                            fontWeight: FontWeight.w800,
++                                            letterSpacing: 1.5,
++                                            color: VyseColors.accent,
++                                            decoration: TextDecoration.none,
++                                          ),
++                                        ),
++                                      ),
++                                      if (w?.rating != null && w!.rating!.trim().isNotEmpty)
++                                        Container(
++                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
++                                          decoration: BoxDecoration(
++                                            color: Colors.white.withValues(alpha: .08),
++                                            borderRadius: BorderRadius.circular(4),
++                                            border: Border.all(color: Colors.white.withValues(alpha: .22)),
++                                          ),
++                                          child: Text(
++                                            w.rating!.trim(),
++                                            style: TextStyle(
++                                              fontSize: compact ? 9.5 : 10,
++                                              fontWeight: FontWeight.w700,
++                                              letterSpacing: 0.4,
++                                              color: Colors.white,
++                                              decoration: TextDecoration.none,
++                                            ),
++                                          ),
++                                        ),
++                                    ],
++                                  ),
++                                  Container(
++                                    height: 1,
++                                    margin: EdgeInsets.symmetric(vertical: compact ? 7 : 8),
++                                    color: Colors.white.withValues(alpha: .09),
++                                  ),
++                                  for (var i = 0; i < entries.length; i++) ...[
++                                    if (i > 0) SizedBox(height: compact ? 4 : 5),
++                                    Row(
++                                      children: [
++                                        Expanded(
++                                          child: Text(
++                                            entries[i].category.label,
++                                            style: TextStyle(
++                                              fontSize: compact ? 10.5 : 11.5,
++                                              fontWeight: FontWeight.w700,
++                                              letterSpacing: 0.8,
++                                              color: Colors.white.withValues(alpha: .92),
++                                              decoration: TextDecoration.none,
++                                            ),
++                                          ),
++                                        ),
++                                        Container(
++                                          width: 6,
++                                          height: 6,
++                                          margin: const EdgeInsets.only(right: 6),
++                                          decoration: BoxDecoration(
++                                            color: _severityColor(entries[i].severity),
++                                            shape: BoxShape.circle,
++                                          ),
++                                        ),
++                                        Text(
++                                          entries[i].severity.label,
++                                          style: TextStyle(
++                                            fontSize: compact ? 11 : 12,
++                                            fontWeight: FontWeight.w600,
++                                            color: _severityColor(entries[i].severity),
++                                            decoration: TextDecoration.none,
++                                          ),
++                                        ),
++                                      ],
++                                    ),
++                                  ],
++                                ],
++                              ),
++                            ),
++                          ),
++                        ],
++                      ),
++                    ),
++                  ),
++                ),
++        ),
++      ),
++    );
++  }
++}
 diff --git a/lib/screens/player/player_chrome.dart b/lib/screens/player/player_chrome.dart
 index 57b1fa2..eefb36d 100644
 --- a/lib/screens/player/player_chrome.dart
@@ -2024,7 +2650,7 @@ index bf69d87..2b18ddb 100644
      if (widget.auto && !old.auto) _timer.forward(from: 0);
      if (!widget.auto && old.auto) _timer.reset();
 diff --git a/lib/screens/player/player_menus.dart b/lib/screens/player/player_menus.dart
-index faf78b3..ffa0811 100644
+index faf78b3..2e56e4e 100644
 --- a/lib/screens/player/player_menus.dart
 +++ b/lib/screens/player/player_menus.dart
 @@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
@@ -2083,7 +2709,7 @@ index faf78b3..ffa0811 100644
  }
  
  /// How captions look, on the title's artwork: the same settings, with the same steps and
-@@ -2038,3 +2038,1079 @@ class _StepButton extends StatelessWidget {
+@@ -2038,3 +2038,1099 @@ class _StepButton extends StatelessWidget {
      ),
    );
  }
@@ -2272,6 +2898,7 @@ index faf78b3..ffa0811 100644
 +    this.soundControls = const [],
 +    this.showAutoNext = false,
 +    this.showAutoPip = false,
++    this.showContentWarning = false,
 +    this.subtitleTracks = const [],
 +    this.activeSubtitleId,
 +    this.subtitlesLoading = false,
@@ -2294,6 +2921,7 @@ index faf78b3..ffa0811 100644
 +  final List<Widget> soundControls;
 +  final bool showAutoNext;
 +  final bool showAutoPip;
++  final bool showContentWarning;
 +  final List<sub.SubtitleTrack> subtitleTracks;
 +  final String? activeSubtitleId;
 +  final bool subtitlesLoading;
@@ -2369,6 +2997,7 @@ index faf78b3..ffa0811 100644
 +        AppSettings.autoNext,
 +        AppSettings.autoNextSeconds,
 +        AppSettings.autoPip,
++        AppSettings.contentWarning,
 +      ]),
 +      builder: (context, _) {
 +        final preferred = widget.serverSetting.value;
@@ -2410,9 +3039,11 @@ index faf78b3..ffa0811 100644
 +        final autoNextOn = AppSettings.autoNext.value;
 +        final autoNextSec = AppSettings.autoNextSeconds.value.clamp(3, 60);
 +        final autoPip = AppSettings.autoPip.value;
++        final contentWarningOn = AppSettings.contentWarning.value;
 +        final headerCount = (widget.soundControls.isNotEmpty ? 4 : 3) +
 +            (widget.showAutoNext ? 1 : 0) +
-+            (widget.showAutoPip ? 1 : 0);
++            (widget.showAutoPip ? 1 : 0) +
++            (widget.showContentWarning ? 1 : 0);
 +
 +        return LayoutBuilder(
 +          builder: (context, box) {
@@ -2621,6 +3252,21 @@ index faf78b3..ffa0811 100644
 +                      detail: 'Keep watching in a small window when you leave',
 +                      value: autoPip,
 +                      onChanged: AppSettings.autoPip.set,
++                    ),
++                  ),
++                ],
++                if (widget.showContentWarning) ...[
++                  const SizedBox(height: 6),
++                  Rise(
++                    index: (widget.soundControls.isNotEmpty ? 4 : 3) +
++                        (widget.showAutoNext ? 1 : 0) +
++                        (widget.showAutoPip ? 1 : 0),
++                    child: _DefaultsToggleCard(
++                      icon: Icons.warning_amber_rounded,
++                      title: 'Content warning',
++                      detail: 'Show advisory when playback starts',
++                      value: contentWarningOn,
++                      onChanged: AppSettings.contentWarning.set,
 +                    ),
 +                  ),
 +                ],
@@ -3164,10 +3810,37 @@ index faf78b3..ffa0811 100644
 +  );
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..e729571 100644
+index 4111547..b85e6af 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
-@@ -665,6 +665,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -57,6 +57,7 @@ import '../../data/subtitles/sound_sync.dart';
+ import '../../data/subtitles/subtitle_style.dart';
+ import '../../data/subtitles/subtitle_match.dart';
+ import '../../data/subtitles/subtitles.dart' as sub;
++import '../../data/catalog/content_warning.dart';
+ import '../../data/catalog/meta_addons.dart';
+ import '../../data/catalog/tmdb.dart' hide Video;
+ import '../../data/discord/discord_status.dart';
+@@ -75,6 +76,7 @@ import 'player_episodes.dart';
+ import 'player_info.dart';
+ import 'player_menus.dart';
+ import 'caption_overlay.dart';
++import 'content_warning_overlay.dart';
+ import 'picture_shape.dart';
+ import 'seek_burst.dart';
+ import 'sources_page.dart';
+@@ -488,6 +490,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   bool _started = false; // first frame shown; the backdrop stays away after that
+   bool _playing = false;
+   String? _error;
++  ContentWarning? _contentWarning;
++  bool _contentWarningVisible = false;
++  bool _contentWarningShown = false;
++  Timer? _contentWarningTimer;
+ 
+   // ── sources & subtitles ──
+   List<StreamSource> _sources = [];
+@@ -665,6 +671,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _subsLoading = true;
    List<pz.AudioTrack> _audioTracks = const [];
    pz.AudioTrack? _audioNow;
@@ -3176,7 +3849,23 @@ index 4111547..e729571 100644
    List<SyncCue> _cues = const []; // lines of the subtitle in use, for the sync panel
    // ── automatic subtitle sync (data/subtitles/auto_sync.dart): the downloaded file in use is
    // timed by the video's own subtitles, read from the video file's index, or heard as the film
-@@ -796,6 +798,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -721,6 +729,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     if (SubLog.enabled) unawaited(_player.setLogLevel('info').catchError((Object _) {}));
+     _poke();
+     _scheduleUpNext();
++    unawaited(_loadContentWarning());
+     if (widget.party) {
+       WatchParty.playerOpen++;
+       WatchParty.state.addListener(_partyChanged);
+@@ -780,6 +789,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         if (!_started && !_buffering && p > Duration.zero && mounted) {
+           setState(() => _started = true);
+           _discord();
++          _maybeShowContentWarning();
+         }
+       }))
+       ..add(_player.streams.duration.listen((d) {
+@@ -796,6 +806,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        ..add(_player.streams.tracks.listen((t) {
          final audio = t.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
          if (mounted) setState(() => _audioTracks = audio);
@@ -3191,7 +3880,7 @@ index 4111547..e729571 100644
          _scanTimer?.cancel();
          _scanTimer = Timer(const Duration(milliseconds: 300), _scanEmbedded);
          // after every load (a reopen for a seek, a quality or server switch), make sure the
-@@ -818,7 +828,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -818,7 +836,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _reportFirstFrame();
          _usenetFirstFrame();
        }))
@@ -3203,7 +3892,15 @@ index 4111547..e729571 100644
        // (why it did not play: on the report card, and said on screen when it ended the video)
        ..add(_player.streams.fileLoadFailed.listen((_) => _gaveUp = true))
        ..add(_player.streams.error.listen(_onPlayerError))
-@@ -1318,6 +1331,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -967,6 +988,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     if (pz.Pip.active.value) unawaited(pz.Pip.exit());
+     _sleepTimer?.cancel();
+     _tapSkipTimer?.cancel();
++    _contentWarningTimer?.cancel();
+     _ear.stop();
+     unawaited(_display.restore());
+     _scanTimer?.cancel();
+@@ -1318,6 +1340,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      } else {
        await mpv.setProperty('sub-files', path);
      }
@@ -3213,7 +3910,7 @@ index 4111547..e729571 100644
      // mpv only switches an external file on by itself when its language is a wanted one
      final lang = path == null ? null : RegExp(r'\.([a-z]{2,3})\.\w+$').firstMatch(path)?[1];
      if (lang != null) await mpv.setProperty('slang', lang);
-@@ -1383,6 +1399,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1383,6 +1408,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          : (src.hls && !_nativeHlsSeek && _variants.isNotEmpty ? StreamProxy.narrow(src.url, _highest.url) : src.url);
      if (!src.hls) {
        // another file of the same episode: open it where we are
@@ -3221,7 +3918,7 @@ index 4111547..e729571 100644
        _holdAt(at);
        await _prepOpen();
        await _open(pz.Media(_playUrl, headers: src.headers, start: at), play: _playing);
-@@ -1400,10 +1417,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1400,10 +1426,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    void _pickSource(int i) {
      if (i == _source) return;
@@ -3247,7 +3944,46 @@ index 4111547..e729571 100644
    }
  
    String _audioName(pz.AudioTrack t) {
-@@ -1773,12 +1802,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1764,6 +1802,38 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     await _display.match(fps: fps, duration: _duration.value, width: _videoW, height: _videoH);
+   }
+ 
++  Future<void> _loadContentWarning() async {
++    try {
++      final ContentWarning resolved;
++      if (widget.anime != null || widget.media.anime) {
++        final full = await AniList.details(widget.media.id);
++        resolved = ContentWarningResolver.fromAnime(full);
++      } else {
++        final d = await HomeFeed.instance.details(widget.media);
++        resolved = ContentWarningResolver.fromTmdb(d);
++      }
++      if (!mounted || resolved.isEmpty) return;
++      _contentWarning = resolved;
++      if (_started && !_contentWarningShown && _position.value < const Duration(seconds: 25)) {
++        _maybeShowContentWarning();
++      }
++    } catch (_) {}
++  }
++
++  void _maybeShowContentWarning() {
++    if (!mounted || _contentWarningShown || !AppSettings.contentWarning.value || widget.mini || pz.Pip.active.value) {
++      return;
++    }
++    final w = _contentWarning;
++    if (w == null || w.isEmpty) return;
++    _contentWarningShown = true;
++    _contentWarningTimer?.cancel();
++    setState(() => _contentWarningVisible = true);
++    _contentWarningTimer = Timer(const Duration(seconds: 7), () {
++      if (mounted) setState(() => _contentWarningVisible = false);
++    });
++  }
++
+   void _pipChanged() {
+     if (mounted) setState(() {});
+     unawaited(_applyShape()); // (a small window shows the whole picture)
+@@ -1773,12 +1843,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// Linux, where the app window itself becomes the small player, the video with a few controls.
    Widget _pipView() {
      final video = pz.VyseVideo(key: _videoKey, player: _player);
@@ -3283,7 +4019,7 @@ index 4111547..e729571 100644
            const SingleActivator(LogicalKeyboardKey.space): _togglePause,
          },
          child: Focus(
-@@ -1789,6 +1841,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1789,6 +1882,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -3306,7 +4042,7 @@ index 4111547..e729571 100644
    Future<void> _enterPip() async {
      setState(() {
        _panel = false;
-@@ -1927,9 +1995,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1927,9 +2036,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _resumeAt = _resumeOverride ??
          (saved != null && saved.season == ep?.season && saved.episode == ep?.number && saved.fraction < WatchProgress.finishedAt ? saved.position : null);
      _resumeOverride = null;
@@ -3339,7 +4075,20 @@ index 4111547..e729571 100644
      _autoOffset = null;
      if (_restoreSub != null && _restoreSub!['off'] != true) {
        _subOffset = saved!.subDelay;
-@@ -1962,6 +2051,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1939,9 +2069,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     _player.stop();
+     _subPath = null;
+     _autoSyncStop();
++    _contentWarningTimer?.cancel();
+     setState(() {
+       _loadingSources = true;
+       _started = false;
++      _contentWarningVisible = false;
++      _contentWarningShown = false;
+       _error = null;
+       _failure = null;
+       _loadNote = null;
+@@ -1962,6 +2095,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _cues = const [];
        _subsLoading = true;
      });
@@ -3352,7 +4101,7 @@ index 4111547..e729571 100644
      _animeStreams.clear();
      _addonSubs = const [];
      _siteSubs = const [];
-@@ -2000,12 +2095,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2000,12 +2139,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      final host = _follower ? WatchParty.state.value : null;
      final theirs = filmSourcesFrom(host?.sources ?? const []);
      _hostOrder = theirs.isNotEmpty;
@@ -3373,7 +4122,7 @@ index 4111547..e729571 100644
        dash: _notMpv || !Platform.isLinux,
        onChange: () {
          if (mounted && id == _loadId) setState(() {});
-@@ -2015,8 +2117,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2015,8 +2161,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _wanted = null;
      // One source at a time: the first link that plays is used, and nothing else is asked
      // unless you pick another source from the menu.
@@ -3384,7 +4133,7 @@ index 4111547..e729571 100644
      if (!mounted || id != _loadId) return;
      if (!_userPicked) {
        if (hit == null) {
-@@ -2101,6 +2203,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2101,6 +2247,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _playSource(src, at: room != null && room.now > 5 ? Duration(milliseconds: (room.now * 1000).round()) : _resumeAt);
      if (!mounted || id != _loadId) return true;
      _watchShared(url, id);
@@ -3392,7 +4141,7 @@ index 4111547..e729571 100644
      if (subs == null) {
        _fetchAddonSubs(id);
        _useAnimeExtras(src, id);
-@@ -2230,7 +2333,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2230,7 +2377,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _addonSubtitles(_ep).then((l) {
        if (!mounted || id != _loadId || l.isEmpty) return;
        _addonSubs = l;
@@ -3403,7 +4152,7 @@ index 4111547..e729571 100644
      });
      _fetchSiteSubs(id);
    }
-@@ -2410,6 +2515,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2410,6 +2559,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        }
      }
      if (!AppSettings.autoSubtitles.value || _subsChosen || _follower || id != _loadId) return;
@@ -3412,7 +4161,7 @@ index 4111547..e729571 100644
      if (_activeSubTrack?.provider == 'Built in') return;
      final mine = sub.inLanguage(_builtIn, sub.preferredLang());
      final pick = mine.where((t) => !t.release.contains('Forced')).firstOrNull ?? mine.firstOrNull;
-@@ -2712,6 +2819,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2712,6 +2863,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      });
      await _playSource(src, at: _resumeAt);
      if (!mounted || id != _loadId) return;
@@ -3420,7 +4169,7 @@ index 4111547..e729571 100644
      if (widget.anime != null) {
        // the anime servers' subtitles (MegaPlay, ReCloud…) and your addons', together
        _fetchAddonSubs(id);
-@@ -2907,6 +3015,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2907,6 +3059,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    bool get _films => widget.server == null && _pick == null && widget.anime == null;
  
@@ -3473,7 +4222,7 @@ index 4111547..e729571 100644
    /// The other languages the source that's playing has, each on a link of its own (VidBolt can
    /// have twenty): one row per language, on the first of its links that hasn't failed. Movy's
    /// dubbed servers have their own rows.
-@@ -2940,32 +3094,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2940,32 +3138,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      return null;
    }
  
@@ -3526,7 +4275,8 @@ index 4111547..e729571 100644
 +    if (order.pinned != null) {
 +      found = await _resolveAnime(order.pinned!, id);
 +      if (!mounted || id != _loadId || _userPicked) return;
-+    }
+     }
+-    final found = await first.future;
 +
 +    Future<StreamSource?> raceBatch(List<AnimeServer> batch) async {
 +      if (batch.isEmpty) return null;
@@ -3546,8 +4296,7 @@ index 4111547..e729571 100644
 +        }));
 +      }
 +      return first.future;
-     }
--    final found = await first.future;
++    }
 +
 +    found ??= await raceBatch(order.primary);
 +    if (!mounted || id != _loadId || _userPicked) return;
@@ -3557,7 +4306,7 @@ index 4111547..e729571 100644
      if (found == null) {
        setState(() {
          _loadingSources = false;
-@@ -2976,31 +3161,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2976,31 +3205,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      setState(() {
        _loadingSources = false;
@@ -3615,7 +4364,7 @@ index 4111547..e729571 100644
    }
  
    int _subsSweep = -1; // the load whose subtitle servers were asked
-@@ -3027,10 +3221,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3027,10 +3265,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _subsSweep = id;
        unawaited(_sweepSubtitles(id));
      }
@@ -3637,7 +4386,7 @@ index 4111547..e729571 100644
        for (final t in _animeStreams[name]?.subtitles ?? const <sub.SubtitleTrack>[]) {
          if (seen.add(t.url)) all.add(t);
        }
-@@ -3045,13 +3248,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3045,13 +3292,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _loadSubtitles(id, all);
    }
  
@@ -3656,7 +4405,7 @@ index 4111547..e729571 100644
      if (found == null) {
        showToast(
          context,
-@@ -3068,6 +3272,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3068,6 +3316,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _source = i;
        });
        await _playSource(found, at: _resumeAt);
@@ -3665,7 +4414,7 @@ index 4111547..e729571 100644
        _useAnimeExtras(found, id);
      } else {
        _pickSource(i);
-@@ -3075,10 +3281,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3075,10 +3325,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    /// A server picked from the Sources list or a dubbed audio row, by name.
@@ -3678,7 +4427,7 @@ index 4111547..e729571 100644
      } else {
        final l = _session?.links.where((x) => x.source.scraper == null && x.name == name).firstOrNull;
        if (l != null) _tapLink(l);
-@@ -3152,6 +3358,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3152,6 +3402,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    int _subsPicked = -1; // the load whose subtitle was picked automatically
@@ -3686,7 +4435,7 @@ index 4111547..e729571 100644
  
    void _loadSubtitles(int id, List<sub.SubtitleTrack> tracks) {
      try {
-@@ -3160,21 +3367,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3160,21 +3411,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _subtitleTracks = _withStreamSubs(tracks);
          _subsLoading = false;
        });
@@ -3731,7 +4480,7 @@ index 4111547..e729571 100644
          }
        }
      } catch (_) {}
-@@ -3185,9 +3404,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3185,9 +3448,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// is picked (by you, or by a newer load). It used to try the first only, and one link that
    /// failed left a film with no subtitles while others in your language were in the list (which
    /// file comes first changes with which sites answered in time).
@@ -3743,7 +4492,7 @@ index 4111547..e729571 100644
      sub.SubtitleTrack? first;
      var tried = 0;
      for (final t in order) {
-@@ -3262,7 +3481,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3262,7 +3525,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      if (_isBuiltIn(url)) return; // waits for the file's own tracks (_pickBuiltIn)
      _restoreSub = null;
@@ -3761,7 +4510,7 @@ index 4111547..e729571 100644
      final track = listed ??
          sub.SubtitleTrack(
            id: '${r['id'] ?? url}',
-@@ -3275,7 +3503,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3275,7 +3547,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            translated: r['translated'] == true,
          );
      _subsChosen = true;
@@ -3770,7 +4519,7 @@ index 4111547..e729571 100644
      if (!mounted || id != _loadId || _activeSubTrack != null) return;
      // gone from where it came from: Settings' default, at no delay
      _subsChosen = false;
-@@ -3348,6 +3576,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3348,6 +3620,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            '${cues.isEmpty ? '' : ' from ${cues.first.start.toStringAsFixed(1)}s to ${cues.last.end.toStringAsFixed(1)}s'}, starts "${SubLog.clip(content, 50)}"');
        if (cues.isEmpty) SubLog.line('  WARNING: no lines could be read from it');
        final path = await _writeSub(track, content);
@@ -3781,7 +4530,7 @@ index 4111547..e729571 100644
        _subPath = path;
        _subRetried = null;
        final mpv = _player;
-@@ -3357,9 +3589,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3357,9 +3633,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          SubLog.line('  handed to ${_tvPlayer ? "the TV's player" : 'Media3'}: ${path.split(Platform.pathSeparator).last}');
        } else {
          await mpv.setProperty('sub-files', path);
@@ -3800,7 +4549,7 @@ index 4111547..e729571 100644
        }
        if (mounted) setState(() { _activeSubTrack = track; _subtitle = track.language; _cues = cues; });
        _autoSyncStart();
-@@ -4033,12 +4271,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4033,12 +4315,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _poke();
    }
  
@@ -3861,7 +4610,7 @@ index 4111547..e729571 100644
      final session = _session, l = _playingLink;
      if (session == null || l == null || l.stream != src) return false;
      session.giveUp(l, wholeSource: busy);
-@@ -4077,6 +4361,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4077,6 +4405,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        final session = _session, l = _playingLink, id = _loadId;
        // the best source was a dead link (a torrent is still finding peers, so it's left be)
        if (mounted && _pick != null && _torrent == null && seq == _openSeq && _player.state.duration == Duration.zero && _nextBest(id)) return;
@@ -3872,7 +4621,7 @@ index 4111547..e729571 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -4549,6 +4837,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4549,6 +4881,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                  key: ValueKey('${next.season}/${next.number}'),
                  label: episodeLabel(next.season, next.number),
                  auto: _upNextAtEnd,
@@ -3880,7 +4629,7 @@ index 4111547..e729571 100644
                  onPlay: () => _goTo(next, next: true),
                ),
        ),
-@@ -5112,6 +5401,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5112,6 +5445,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (_zoom != 100) '$_zoom%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
@@ -3897,7 +4646,7 @@ index 4111547..e729571 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5161,6 +5460,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5161,6 +5504,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        bindings: _typing
            ? {const SingleActivator(LogicalKeyboardKey.escape): _keys.requestFocus}
            : {
@@ -3905,7 +4654,25 @@ index 4111547..e729571 100644
          // Back: Escape, a remote's Back, a controller's B. Held, it is still one Back. (With
          // a D-pad on a room's tile, Back is the room's: the tile does nothing with it.)
          if (!(_tile && dpadNow)) ...{
-@@ -5322,6 +5622,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5307,6 +5651,17 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                       videoHeight: _videoH,
+                     ),
+                   ),
++                // Netflix-style content warning shown briefly when playback starts.
++                if (!widget.mini && !pz.Pip.active.value)
++                  Positioned(
++                    top: top + (phone ? 58 : 70),
++                    left: side,
++                    child: ContentWarningOverlay(
++                      warning: _contentWarning,
++                      visible: _contentWarningVisible,
++                      compact: phone,
++                    ),
++                  ),
+                 // Top: back, and the room's and the lock's buttons.
+                 _fade(
+                   Align(
+@@ -5322,6 +5677,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                            _IconBtn(icon: Icons.keyboard_arrow_down_rounded, tooltip: 'Minimize: keep watching in a small window (M)', size: 28, onTap: _minimize),
                          const Spacer(),
                          if (widget.party) const _VoiceButtons(),
@@ -3918,7 +4685,7 @@ index 4111547..e729571 100644
                          if (_touch) _IconBtn(icon: Icons.lock_open_rounded, tooltip: 'Lock', onTap: () => _setLocked(true)),
                        ])),
                      ),
-@@ -5397,6 +5703,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5397,6 +5758,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -3928,7 +4695,7 @@ index 4111547..e729571 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5452,6 +5761,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +5816,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -3936,7 +4703,7 @@ index 4111547..e729571 100644
                        ),
                      ),
                    ),
-@@ -5598,6 +5908,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5598,6 +5963,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                              episode: _upNext!,
                              auto: _upNextAtEnd,
                              compact: phone,
@@ -3944,7 +4711,7 @@ index 4111547..e729571 100644
                              onPlay: () {
                                final next = _upNext;
                                if (next != null) _goTo(next, next: true);
-@@ -5719,6 +6030,227 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5719,6 +6085,228 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -4044,6 +4811,7 @@ index 4111547..e729571 100644
 +      soundControls: _soundControls(),
 +      showAutoNext: widget.media.isTv || widget.anime != null,
 +      showAutoPip: _pipOk && !kIsWeb && (Platform.isMacOS || Platform.isIOS || Platform.isAndroid),
++      showContentWarning: true,
 +      subtitleTracks: [
 +        for (final t in sub.inLanguage(_subtitleTracks, sub.preferredLang()))
 +          if (t.provider != 'Built in') t,
@@ -4172,7 +4940,7 @@ index 4111547..e729571 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5796,6 +6328,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6384,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -4180,7 +4948,7 @@ index 4111547..e729571 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5818,38 +6351,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6407,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -4220,7 +4988,7 @@ index 4111547..e729571 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5988,6 +6490,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5988,6 +6546,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
@@ -4228,7 +4996,7 @@ index 4111547..e729571 100644
      // (in the card it is reached from More, and goes back to it; a TV has a key for it)
      _Tab.info => InfoPane(report: _report, onRefresh: () => unawaited(_refreshReport()), onBack: tvMenus ? null : () => setState(() => _tab = _Tab.more)),
    };
-@@ -6713,9 +7216,10 @@ class _MiniWindowState extends State<_MiniWindow> {
+@@ -6713,9 +7272,10 @@ class _MiniWindowState extends State<_MiniWindow> {
  /// itself after [upNextWait] with autoplay on, like the full-size card (the ring round its icon
  /// is the wait).
  class _MiniNext extends StatefulWidget {
@@ -4240,7 +5008,7 @@ index 4111547..e729571 100644
    final VoidCallback onPlay;
  
    @override
-@@ -6724,7 +7228,7 @@ class _MiniNext extends StatefulWidget {
+@@ -6724,7 +7284,7 @@ class _MiniNext extends StatefulWidget {
  
  class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixin {
    // a clock, not a flourish: it keeps its length where animations are cut short (core/lean.dart)
@@ -4249,7 +5017,7 @@ index 4111547..e729571 100644
  
    @override
    void initState() {
-@@ -6738,6 +7242,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
+@@ -6738,6 +7298,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
    @override
    void didUpdateWidget(_MiniNext old) {
      super.didUpdateWidget(old);
@@ -4258,10 +5026,10 @@ index 4111547..e729571 100644
      if (widget.auto && !old.auto) _timer.forward(from: 0);
      if (!widget.auto && old.auto) _timer.reset();
 diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
-index 129c891..34f9b5b 100644
+index 129c891..abfa403 100644
 --- a/lib/screens/profile/profile_page.dart
 +++ b/lib/screens/profile/profile_page.dart
-@@ -1801,6 +1801,23 @@ class _PlaybackTab extends StatelessWidget {
+@@ -1801,6 +1801,24 @@ class _PlaybackTab extends StatelessWidget {
              trailing: _Toggle(AppSettings.p2pStreaming),
            ),
            _Row(title: 'Auto next episode', subtitle: 'Play the next episode when one ends', trailing: _Toggle(AppSettings.autoNext)),
@@ -4282,6 +5050,7 @@ index 129c891..34f9b5b 100644
 +                    ),
 +                  ),
 +          ),
++          _Row(title: 'Content warning', subtitle: 'Show Netflix-style advisory (violence, profanity, nudity, alcohol/drugs) when playback starts', trailing: _Toggle(AppSettings.contentWarning)),
            _Row(title: 'Auto-enable subtitles', subtitle: 'Turn on captions in your language when a video starts', trailing: _Toggle(AppSettings.autoSubtitles)),
            ValueListenableBuilder(
              valueListenable: AppSettings.seekSeconds,
@@ -4753,20 +5522,22 @@ index e78770e..e4c0a25 100644
    final String title;
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..0eeecba
+index 0000000..9d163c5
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,1211 @@
+@@ -0,0 +1,1365 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
 +import 'package:vyse_tv/data/anime/anilist.dart';
 +import 'package:vyse_tv/data/anime/anime_sources.dart';
 +import 'package:vyse_tv/data/app_settings.dart';
++import 'package:vyse_tv/data/catalog/content_warning.dart';
 +import 'package:vyse_tv/data/catalog/discover.dart';
 +import 'package:vyse_tv/data/catalog/franchise.dart';
 +import 'package:vyse_tv/data/catalog/tmdb.dart';
 +import 'package:vyse_tv/data/subtitles/subtitles.dart' as sub;
++import 'package:vyse_tv/screens/player/content_warning_overlay.dart';
 +import 'package:vyse_tv/screens/player/player_chrome.dart';
 +import 'package:vyse_tv/screens/player/player_episodes.dart';
 +import 'package:vyse_tv/screens/player/player_menus.dart';
@@ -5965,6 +6736,158 @@ index 0000000..0eeecba
 +        ),
 +      );
 +      expect(standalone, isNull);
++    });
++  });
++
++  group('Content Warning', () {
++    test('MediaDetails.fromJson parses TV keywords.results and rating descriptors', () {
++      const base = Media(id: 1396, title: 'Breaking Bad', isTv: true);
++      final d = MediaDetails.fromJson(base, {
++        'id': 1396,
++        'name': 'Breaking Bad',
++        'first_air_date': '2008-01-20',
++        'genres': [
++          {'id': 18, 'name': 'Drama'},
++          {'id': 80, 'name': 'Crime'},
++        ],
++        'content_ratings': {
++          'results': [
++            {
++              'iso_3166_1': 'US',
++              'rating': 'TV-MA',
++              'descriptors': ['Violence', 'Strong Language'],
++            },
++          ],
++        },
++        'keywords': {
++          'results': [
++            {'id': 1, 'name': 'drug cartel'},
++            {'id': 2, 'name': 'meth'},
++            {'id': 3, 'name': 'murder'},
++          ],
++        },
++      });
++      expect(d.certification, 'TV-MA');
++      expect(d.ratingDescriptors, containsAll(['Violence', 'Strong Language']));
++      expect(d.keywords.map((k) => k.name), containsAll(['drug cartel', 'meth', 'murder']));
++
++      final w = ContentWarningResolver.fromTmdb(d);
++      expect(w.rating, 'TV-MA');
++      expect(w.levelOf(AdvisoryCategory.violence), AdvisorySeverity.moderate);
++      expect(w.levelOf(AdvisoryCategory.profanity), AdvisorySeverity.severe);
++      expect(w.levelOf(AdvisoryCategory.alcoholDrugs), AdvisorySeverity.severe);
++    });
++
++    test('ContentWarningResolver calibrates R horror, PG-13 action, G family, and anime tags', () {
++      // R horror with slasher + nudity + drinking
++      final rHorror = ContentWarningResolver.fromTmdb(
++        const MediaDetails(
++          media: Media(id: 4488, title: 'Friday the 13th', isTv: false),
++          certification: 'R',
++          genres: ['Horror'],
++          keywords: [
++            MediaKeyword(1, 'slasher'),
++            MediaKeyword(2, 'nudity'),
++            MediaKeyword(3, 'drinking'),
++          ],
++        ),
++      );
++      expect(rHorror.levelOf(AdvisoryCategory.violence), AdvisorySeverity.severe);
++      expect(rHorror.levelOf(AdvisoryCategory.profanity), AdvisorySeverity.moderate);
++      expect(rHorror.levelOf(AdvisoryCategory.nudity), AdvisorySeverity.moderate);
++      expect(rHorror.levelOf(AdvisoryCategory.alcoholDrugs), AdvisorySeverity.mild);
++
++      // PG-13 caps severities at moderate
++      final pg13 = ContentWarningResolver.fromTmdb(
++        const MediaDetails(
++          media: Media(id: 155, title: 'The Dark Knight', isTv: false),
++          certification: 'PG-13',
++          genres: ['Action', 'Crime', 'Drama'],
++          keywords: [MediaKeyword(1, 'gore'), MediaKeyword(2, 'murder')],
++        ),
++      );
++      expect(pg13.levelOf(AdvisoryCategory.violence), AdvisorySeverity.moderate);
++      expect(pg13.levelOf(AdvisoryCategory.profanity), AdvisorySeverity.mild);
++
++      // G family stays empty (no distracting warning)
++      final gFamily = ContentWarningResolver.fromTmdb(
++        const MediaDetails(
++          media: Media(id: 862, title: 'Toy Story', isTv: false),
++          certification: 'G',
++          genres: ['Animation', 'Family', 'Comedy'],
++          keywords: [MediaKeyword(1, 'toys'), MediaKeyword(2, 'friendship')],
++        ),
++      );
++      expect(gFamily.isEmpty, isTrue);
++
++      // Anime crowd-voted tags
++      final animeWarn = ContentWarningResolver.fromAnime(
++        const Anime(
++          id: 16498,
++          romaji: 'Shingeki no Kyojin',
++          english: 'Attack on Titan',
++          genres: ['Action', 'Drama', 'Horror'],
++          tags: [
++            (name: 'Gore', rank: 90, spoiler: false),
++            (name: 'Alcohol', rank: 40, spoiler: false),
++          ],
++        ),
++      );
++      expect(animeWarn.rating, 'TV-MA');
++      expect(animeWarn.levelOf(AdvisoryCategory.violence), AdvisorySeverity.severe);
++      expect(animeWarn.levelOf(AdvisoryCategory.alcoholDrugs), AdvisorySeverity.mild);
++
++      final wholesomeAnime = ContentWarningResolver.fromAnime(
++        const Anime(id: 1, romaji: 'Yuru Camp', genres: ['Comedy', 'Slice of Life']),
++      );
++      expect(wholesomeAnime.isEmpty, isTrue);
++    });
++
++    testWidgets('ContentWarningOverlay renders Netflix-style categories and severities cleanly', (tester) async {
++      const warning = ContentWarning(
++        rating: 'TV-MA',
++        levels: {
++          AdvisoryCategory.violence: AdvisorySeverity.moderate,
++          AdvisoryCategory.profanity: AdvisorySeverity.moderate,
++          AdvisoryCategory.nudity: AdvisorySeverity.mild,
++          AdvisoryCategory.alcoholDrugs: AdvisorySeverity.mild,
++        },
++      );
++
++      await tester.pumpWidget(
++        const MaterialApp(
++          home: Scaffold(
++            backgroundColor: Colors.black,
++            body: ContentWarningOverlay(warning: warning, visible: true),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++
++      expect(find.text('CONTENT WARNING'), findsOneWidget);
++      expect(find.text('TV-MA'), findsOneWidget);
++      expect(find.text('VIOLENCE'), findsOneWidget);
++      expect(find.text('PROFANITY'), findsOneWidget);
++      expect(find.text('NUDITY'), findsOneWidget);
++      expect(find.text('ALCOHOL/DRUGS'), findsOneWidget);
++      expect(find.text('moderate'), findsNWidgets(2));
++      expect(find.text('mild'), findsNWidgets(2));
++      expect(find.byType(IgnorePointer), findsWidgets);
++
++      final opacityWidget = tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
++      expect(opacityWidget.opacity, 1);
++
++      await tester.pumpWidget(
++        const MaterialApp(
++          home: Scaffold(
++            backgroundColor: Colors.black,
++            body: ContentWarningOverlay(warning: warning, visible: false),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++      final hiddenOpacity = tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
++      expect(hiddenOpacity.opacity, 0);
 +    });
 +  });
 +}
