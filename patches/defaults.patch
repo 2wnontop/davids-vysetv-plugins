@@ -1,3 +1,268 @@
+diff --git a/android/app/src/main/kotlin/com/vyse/vyse_tv/MainActivity.kt b/android/app/src/main/kotlin/com/vyse/vyse_tv/MainActivity.kt
+index 7969ee4..827406a 100644
+--- a/android/app/src/main/kotlin/com/vyse/vyse_tv/MainActivity.kt
++++ b/android/app/src/main/kotlin/com/vyse/vyse_tv/MainActivity.kt
+@@ -15,7 +15,9 @@ import android.os.SystemClock
+ import android.util.Log
+ import android.speech.RecognizerIntent
+ import android.util.Rational
++import android.view.InputDevice
+ import android.view.KeyEvent
++import android.view.MotionEvent
+ import android.view.View
+ import android.view.ViewGroup
+ import android.view.WindowInsets
+@@ -67,6 +69,12 @@ class MainActivity : FlutterActivity() {
+   private var autoPipWidth = 16
+   private var autoPipHeight = 9
+ 
++  private var gamepadChannel: MethodChannel? = null
++  private var gamepadHatX = 0
++  private var gamepadHatY = 0
++  private var gamepadLtDown = false
++  private var gamepadRtDown = false
++
+   // Voice search (lib/widgets/voice_search.dart): the answer waiting for Android's "Speak now"
+   private var pendingVoice: MethodChannel.Result? = null
+ 
+@@ -266,6 +274,11 @@ class MainActivity : FlutterActivity() {
+   override fun onStop() {
+     activityStarted = false
+     if (TvDetection.isTv(this)) flutterSurfaceReconnectPending = true
++    gamepadHatX = 0
++    gamepadHatY = 0
++    gamepadLtDown = false
++    gamepadRtDown = false
++    gamepadChannel?.invokeMethod("reset", null)
+     super.onStop()
+   }
+ 
+@@ -312,6 +325,7 @@ class MainActivity : FlutterActivity() {
+     externalPlayerChannel.attach(flutterEngine.dartExecutor.binaryMessenger)
+     // VyseTV: music and audiobooks in the media notification and on the lock screen (phones)
+     NowPlayingBridge.attach(flutterEngine.dartExecutor.binaryMessenger, this)
++    gamepadChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vyse/gamepad")
+ 
+     // Upstream's device signals: lib/core/platform/device_performance.dart picks the lighter
+     // visual tier from them on a weak box (no focus glow, instant focus animations, smaller caches)
+@@ -493,6 +507,64 @@ class MainActivity : FlutterActivity() {
+     }
+   }
+ 
++  override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
++    val isGamepad = (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
++      (event.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
++    if (isGamepad && event.action == MotionEvent.ACTION_MOVE) {
++      val ch = gamepadChannel
++      if (ch != null) {
++        val hatX = when {
++          event.getAxisValue(MotionEvent.AXIS_HAT_X) > 0.5f -> 1
++          event.getAxisValue(MotionEvent.AXIS_HAT_X) < -0.5f -> -1
++          else -> 0
++        }
++        val hatY = when {
++          event.getAxisValue(MotionEvent.AXIS_HAT_Y) > 0.5f -> 1
++          event.getAxisValue(MotionEvent.AXIS_HAT_Y) < -0.5f -> -1
++          else -> 0
++        }
++        if (hatX != gamepadHatX) {
++          if (gamepadHatX == -1) ch.invokeMethod("event", mapOf("button" to "left", "down" to false))
++          if (gamepadHatX == 1) ch.invokeMethod("event", mapOf("button" to "right", "down" to false))
++          gamepadHatX = hatX
++          if (hatX == -1) ch.invokeMethod("event", mapOf("button" to "left", "down" to true))
++          if (hatX == 1) ch.invokeMethod("event", mapOf("button" to "right", "down" to true))
++        }
++        if (hatY != gamepadHatY) {
++          if (gamepadHatY == -1) ch.invokeMethod("event", mapOf("button" to "up", "down" to false))
++          if (gamepadHatY == 1) ch.invokeMethod("event", mapOf("button" to "down", "down" to false))
++          gamepadHatY = hatY
++          if (hatY == -1) ch.invokeMethod("event", mapOf("button" to "up", "down" to true))
++          if (hatY == 1) ch.invokeMethod("event", mapOf("button" to "down", "down" to true))
++        }
++
++        val lx = event.getAxisValue(MotionEvent.AXIS_X).toDouble()
++        val ly = (-event.getAxisValue(MotionEvent.AXIS_Y)).toDouble()
++        ch.invokeMethod("stick", mapOf("x" to lx, "y" to ly))
++
++        val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE))
++        if (!gamepadLtDown && lt > 0.5f) {
++          gamepadLtDown = true
++          ch.invokeMethod("event", mapOf("button" to "lt", "down" to true))
++        } else if (gamepadLtDown && lt < 0.3f) {
++          gamepadLtDown = false
++          ch.invokeMethod("event", mapOf("button" to "lt", "down" to false))
++        }
++
++        val rt = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS))
++        if (!gamepadRtDown && rt > 0.5f) {
++          gamepadRtDown = true
++          ch.invokeMethod("event", mapOf("button" to "rt", "down" to true))
++        } else if (gamepadRtDown && rt < 0.3f) {
++          gamepadRtDown = false
++          ch.invokeMethod("event", mapOf("button" to "rt", "down" to false))
++        }
++        return true
++      }
++    }
++    return super.dispatchGenericMotionEvent(event)
++  }
++
+   override fun onDestroy() {
+     externalPlayerChannel.dispose()
+     super.onDestroy()
+diff --git a/ios/Runner/AppDelegate.swift b/ios/Runner/AppDelegate.swift
+index 444555c..b8d8a48 100644
+--- a/ios/Runner/AppDelegate.swift
++++ b/ios/Runner/AppDelegate.swift
+@@ -1,9 +1,12 @@
+ import AVFoundation
+ import Flutter
++import GameController
+ import UIKit
+ 
+ @main
+ @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
++  private var gamepadBridge: IosGamepadBridge?
++
+   override func application(
+     _ application: UIApplication,
+     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+@@ -40,5 +43,135 @@ import UIKit
+     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VyseNowPlaying") {
+       NowPlayingCenter.register(with: registrar)
+     }
++    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VyseGamepadBridge") {
++      self.gamepadBridge = IosGamepadBridge(messenger: registrar.messenger())
++    }
++  }
++}
++
++private final class IosGamepadBridge {
++  private let channel: FlutterMethodChannel
++  private var leftTriggerDown = false
++  private var rightTriggerDown = false
++
++  init(messenger: FlutterBinaryMessenger) {
++    self.channel = FlutterMethodChannel(name: "vyse/gamepad", binaryMessenger: messenger)
++    if #available(iOS 14.5, *) {
++      GCController.shouldMonitorBackgroundEvents = false
++    }
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(controllerConnected(_:)),
++      name: .GCControllerDidConnect,
++      object: nil
++    )
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(controllerDisconnected(_:)),
++      name: .GCControllerDidDisconnect,
++      object: nil
++    )
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(appWillResignActive(_:)),
++      name: UIApplication.willResignActiveNotification,
++      object: nil
++    )
++    for controller in GCController.controllers() {
++      bind(controller, notify: false)
++    }
++  }
++
++  deinit {
++    NotificationCenter.default.removeObserver(self)
++  }
++
++  @objc private func appWillResignActive(_ notification: Notification) {
++    leftTriggerDown = false
++    rightTriggerDown = false
++    DispatchQueue.main.async { [weak self] in
++      self?.channel.invokeMethod("reset", arguments: nil)
++    }
++  }
++
++  @objc private func controllerConnected(_ notification: Notification) {
++    guard let controller = notification.object as? GCController else { return }
++    bind(controller, notify: true)
++  }
++
++  @objc private func controllerDisconnected(_ notification: Notification) {
++    guard let controller = notification.object as? GCController else { return }
++    leftTriggerDown = false
++    rightTriggerDown = false
++    let name = controller.vendorName ?? "Game Controller"
++    DispatchQueue.main.async { [weak self] in
++      self?.channel.invokeMethod("connection", arguments: ["connected": false, "name": name])
++    }
++  }
++
++  private func sendButton(_ button: String, down: Bool) {
++    DispatchQueue.main.async { [weak self] in
++      guard UIApplication.shared.applicationState == .active else { return }
++      self?.channel.invokeMethod("event", arguments: ["button": button, "down": down])
++    }
++  }
++
++  private func sendStick(x: Float, y: Float) {
++    DispatchQueue.main.async { [weak self] in
++      guard UIApplication.shared.applicationState == .active else { return }
++      self?.channel.invokeMethod("stick", arguments: ["x": Double(x), "y": Double(y)])
++    }
++  }
++
++  private func bind(_ controller: GCController, notify: Bool) {
++    if let pad = controller.extendedGamepad {
++      pad.dpad.up.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("up", down: pressed) }
++      pad.dpad.down.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("down", down: pressed) }
++      pad.dpad.left.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("left", down: pressed) }
++      pad.dpad.right.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("right", down: pressed) }
++      pad.leftThumbstick.valueChangedHandler = { [weak self] _, x, y in self?.sendStick(x: x, y: y) }
++      pad.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("a", down: pressed) }
++      pad.buttonB.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("b", down: pressed) }
++      pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("x", down: pressed) }
++      pad.buttonY.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("y", down: pressed) }
++      pad.leftShoulder.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("lb", down: pressed) }
++      pad.rightShoulder.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("rb", down: pressed) }
++      pad.buttonMenu.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("start", down: pressed) }
++      pad.buttonOptions?.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("select", down: pressed) }
++      pad.leftTrigger.valueChangedHandler = { [weak self] _, value, _ in
++        guard let self = self else { return }
++        if !self.leftTriggerDown && value > 0.5 {
++          self.leftTriggerDown = true
++          self.sendButton("lt", down: true)
++        } else if self.leftTriggerDown && value < 0.3 {
++          self.leftTriggerDown = false
++          self.sendButton("lt", down: false)
++        }
++      }
++      pad.rightTrigger.valueChangedHandler = { [weak self] _, value, _ in
++        guard let self = self else { return }
++        if !self.rightTriggerDown && value > 0.5 {
++          self.rightTriggerDown = true
++          self.sendButton("rt", down: true)
++        } else if self.rightTriggerDown && value < 0.3 {
++          self.rightTriggerDown = false
++          self.sendButton("rt", down: false)
++        }
++      }
++    } else if let micro = controller.microGamepad {
++      micro.dpad.up.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("up", down: pressed) }
++      micro.dpad.down.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("down", down: pressed) }
++      micro.dpad.left.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("left", down: pressed) }
++      micro.dpad.right.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("right", down: pressed) }
++      micro.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("a", down: pressed) }
++      micro.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("x", down: pressed) }
++      micro.buttonMenu.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("b", down: pressed) }
++    }
++    if notify {
++      let name = controller.vendorName ?? "Game Controller"
++      DispatchQueue.main.async { [weak self] in
++        self?.channel.invokeMethod("connection", arguments: ["connected": true, "name": name])
++      }
++    }
+   }
+ }
 diff --git a/lib/data/anime/anilist.dart b/lib/data/anime/anilist.dart
 index a8419ad..9abf068 100644
 --- a/lib/data/anime/anilist.dart
@@ -216,7 +481,7 @@ index a8419ad..9abf068 100644
  
  const _card = '''
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 385103e..657fe92 100644
+index 385103e..6a656f9 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
 @@ -115,6 +115,18 @@ class AppSettings {
@@ -238,21 +503,22 @@ index 385103e..657fe92 100644
    // Stremio addons you installed (JSON list; their links can hold your debrid keys, so they
    // travel only to your own account)
    static final addons = Setting<String>('addons.list', '[]');
-@@ -122,6 +134,8 @@ class AppSettings {
+@@ -122,6 +134,9 @@ class AppSettings {
    // Playback
    static final streamingMode = Setting<bool>('play.streaming', true);
    static final autoNext = Setting<bool>('play.autoNext', true);
 +  static final autoNextSeconds = Setting<int>('play.autoNextSeconds', 10);
 +  static final contentWarning = Setting<bool>('play.contentWarning', true);
++  static final gameController = Setting<bool>('input.gamepad', true);
    static final autoplayBest = Setting<bool>('play.autoplayBest', false);
    // Your own order for it (AutoplayOrder): its steps as JSON, '' for the built-in order; and
    // whether something outside your steps may play when none of them has a source
-@@ -290,14 +304,14 @@ class AppSettings {
+@@ -290,14 +305,14 @@ class AppSettings {
    static List<Setting<Object?>> get _all => [
          displayName, avatarUrl, avatarLabel, themeId, themeMode, themeStyle, phoneNav, uiScale, navOrder, navOff,
          homeCards, homeCardSize, homeHero, homeCategories, homeLogos, homeNames,
 -        addons, streamingMode, autoNext, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
-+        addons, streamingMode, autoNext, autoNextSeconds, contentWarning, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
++        addons, streamingMode, autoNext, autoNextSeconds, contentWarning, gameController, autoplayBest, autoplayOrder, autoplayRest, autoSubtitles, seekSeconds, skipButtonsOff, p2pStreaming, sourceOrder, sourcesOff, trackAniList, trackRewatches, simklScrobble, simklList, simklHistory,
          traktScrobble, traktList, traktHistory,
          subtitleLanguage, autoSyncSubtitles, subtitleSize, subtitleColor,
          subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
@@ -264,7 +530,7 @@ index 385103e..657fe92 100644
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
          dns, dnsUrl, discord, discordTitles,
-@@ -309,6 +323,10 @@ class AppSettings {
+@@ -309,6 +324,10 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
@@ -275,7 +541,7 @@ index 385103e..657fe92 100644
    }
  
    static void _save(String key, Object? v) {
-@@ -341,6 +359,7 @@ class AppSettings {
+@@ -341,6 +360,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -1664,10 +1930,10 @@ index dfbef64..02ec6ff 100644
    }
  }
 diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
-index ad30a57..703c19d 100644
+index ad30a57..24be309 100644
 --- a/lib/data/phone_edit/phone_settings.dart
 +++ b/lib/data/phone_edit/phone_settings.dart
-@@ -1032,6 +1032,13 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
+@@ -1032,6 +1032,14 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
        ),
        _Toggle(AppSettings.p2pStreaming, 'P2P streaming', 'Play torrent sources. You connect directly to other people, who can see your IP address'),
        _Toggle(AppSettings.autoNext, 'Auto next episode', 'Play the next episode when one ends'),
@@ -1678,9 +1944,414 @@ index ad30a57..703c19d 100644
 +        sub: 'Wait before playing the next episode',
 +      ),
 +      _Toggle(AppSettings.contentWarning, 'Content warning', 'Show advisory (violence, profanity, nudity, alcohol/drugs) when playback starts'),
++      _Toggle(AppSettings.gameController, 'Game controller', 'Navigate with Xbox, PlayStation, or other controllers (A/✕ Select · B/○ Back · LB/RB Episodes · LT/RT Seek)'),
        _Toggle(AppSettings.autoSubtitles, 'Auto-enable subtitles', 'Turn on captions in your language when a video starts'),
        _Choice<int>(AppSettings.seekSeconds, 'Seek amount', [for (final s in const [5, 10, 15, 30]) (s, '${s}s')], sub: 'Per skip, with left and right in the player'),
        _Group('Skip buttons the player offers'),
+diff --git a/lib/dpad/gamepad_service.dart b/lib/dpad/gamepad_service.dart
+new file mode 100644
+index 0000000..7cf86eb
+--- /dev/null
++++ b/lib/dpad/gamepad_service.dart
+@@ -0,0 +1,378 @@
++import 'dart:async';
++import 'dart:ui' as ui;
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++
++import '../core/nav.dart' show rootNavigatorKey;
++import '../data/app_settings.dart';
++import '../widgets/common.dart' show showToast;
++import 'dpad_navigator.dart' show observeSimulatedKeyEvent;
++import 'input_mode_tracker.dart';
++
++/// Canonical gamepad buttons reported by the native `vyse/gamepad` platform bridges
++/// (macOS/iOS GameController, Windows XInput + HID, Linux joystick, Android MotionEvent).
++enum GamepadButton {
++  up,
++  down,
++  left,
++  right,
++  a,
++  b,
++  x,
++  y,
++  lb,
++  rb,
++  lt,
++  rt,
++  start,
++  select;
++
++  static GamepadButton? fromWire(String? raw) => switch (raw) {
++        'up' => GamepadButton.up,
++        'down' => GamepadButton.down,
++        'left' => GamepadButton.left,
++        'right' => GamepadButton.right,
++        'a' => GamepadButton.a,
++        'b' => GamepadButton.b,
++        'x' => GamepadButton.x,
++        'y' => GamepadButton.y,
++        'lb' => GamepadButton.lb,
++        'rb' => GamepadButton.rb,
++        'lt' => GamepadButton.lt,
++        'rt' => GamepadButton.rt,
++        'start' => GamepadButton.start,
++        'select' => GamepadButton.select,
++        _ => null,
++      };
++
++  bool get isDirection => this == up || this == down || this == left || this == right;
++
++  bool get repeatable => isDirection || this == lt || this == rt;
++
++  GamepadButton? get opposite => switch (this) {
++        up => down,
++        down => up,
++        left => right,
++        right => left,
++        _ => null,
++      };
++}
++
++/// Converts raw analog stick coordinates (`x` in `[-1, 1]`, `y` in `[-1, 1]` where `+y` is up)
++/// into glitch-free cardinal directions using deadzone hysteresis and dominant-axis locking.
++class GamepadStickMapper {
++  GamepadStickMapper({this.engageThreshold = 0.55, this.releaseThreshold = 0.35});
++
++  final double engageThreshold;
++  final double releaseThreshold;
++
++  GamepadButton? _active;
++  GamepadButton? get active => _active;
++
++  /// Updates the stick position and returns `(released, pressed)` transitions.
++  (GamepadButton? released, GamepadButton? pressed) update(double x, double y) {
++    final ax = x.abs();
++    final ay = y.abs();
++    final prev = _active;
++
++    if (prev != null) {
++      final stillHeld = switch (prev) {
++        GamepadButton.right => x >= releaseThreshold && ax >= ay * 0.7,
++        GamepadButton.left => x <= -releaseThreshold && ax >= ay * 0.7,
++        GamepadButton.up => y >= releaseThreshold && ay >= ax * 0.7,
++        GamepadButton.down => y <= -releaseThreshold && ay >= ax * 0.7,
++        _ => false,
++      };
++      if (stillHeld) return (null, null);
++    }
++
++    GamepadButton? next;
++    if (ax >= engageThreshold || ay >= engageThreshold) {
++      if (ax >= ay) {
++        next = x > 0 ? GamepadButton.right : GamepadButton.left;
++      } else {
++        next = y > 0 ? GamepadButton.up : GamepadButton.down;
++      }
++    }
++
++    if (next == prev) return (null, null);
++    _active = next;
++    return (prev, next);
++  }
++
++  GamepadButton? reset() {
++    final prev = _active;
++    _active = null;
++    return prev;
++  }
++}
++
++/// Bridges Xbox One / Series, PlayStation 4 / 5, Switch Pro, and generic controllers into
++/// VyseTV's D-pad focus engine and media transport shortcuts without glitches or stuck repeats.
++class GamepadService with WidgetsBindingObserver {
++  GamepadService._();
++  static final instance = GamepadService._();
++
++  static const channel = MethodChannel('vyse/gamepad');
++
++  static const initialRepeatDelay = Duration(milliseconds: 360);
++  static const repeatInterval = Duration(milliseconds: 95);
++
++  /// Name of the currently connected controller, if any.
++  final connectedController = ValueNotifier<String?>(null);
++
++  final _pressed = <GamepadButton>{};
++  final _repeatTimers = <GamepadButton, Timer>{};
++  final _stick = GamepadStickMapper();
++
++  bool _attached = false;
++  bool _dispatching = false;
++  void Function(KeyEvent event)? _testDispatcher;
++
++  /// Replaces the low-level key dispatcher in unit/widget tests.
++  @visibleForTesting
++  void setTestDispatcher(void Function(KeyEvent event)? dispatcher) => _testDispatcher = dispatcher;
++
++  @visibleForTesting
++  Set<GamepadButton> get pressedButtons => Set.unmodifiable(_pressed);
++
++  static (PhysicalKeyboardKey, LogicalKeyboardKey) keyMappingFor(GamepadButton button) => switch (button) {
++        GamepadButton.up => (PhysicalKeyboardKey.arrowUp, LogicalKeyboardKey.arrowUp),
++        GamepadButton.down => (PhysicalKeyboardKey.arrowDown, LogicalKeyboardKey.arrowDown),
++        GamepadButton.left => (PhysicalKeyboardKey.arrowLeft, LogicalKeyboardKey.arrowLeft),
++        GamepadButton.right => (PhysicalKeyboardKey.arrowRight, LogicalKeyboardKey.arrowRight),
++        GamepadButton.a => (PhysicalKeyboardKey.gameButtonA, LogicalKeyboardKey.gameButtonA),
++        GamepadButton.b => (PhysicalKeyboardKey.gameButtonB, LogicalKeyboardKey.gameButtonB),
++        GamepadButton.x => (PhysicalKeyboardKey.gameButtonX, LogicalKeyboardKey.gameButtonX),
++        GamepadButton.y => (PhysicalKeyboardKey.mediaPlayPause, LogicalKeyboardKey.mediaPlayPause),
++        GamepadButton.start => (PhysicalKeyboardKey.mediaPlayPause, LogicalKeyboardKey.mediaPlayPause),
++        GamepadButton.select => (PhysicalKeyboardKey.contextMenu, LogicalKeyboardKey.contextMenu),
++        GamepadButton.lb => (PhysicalKeyboardKey.mediaTrackPrevious, LogicalKeyboardKey.mediaTrackPrevious),
++        GamepadButton.rb => (PhysicalKeyboardKey.mediaTrackNext, LogicalKeyboardKey.mediaTrackNext),
++        GamepadButton.lt => (PhysicalKeyboardKey.mediaRewind, LogicalKeyboardKey.mediaRewind),
++        GamepadButton.rt => (PhysicalKeyboardKey.mediaFastForward, LogicalKeyboardKey.mediaFastForward),
++      };
++
++  void attach() {
++    if (_attached) return;
++    _attached = true;
++    channel.setMethodCallHandler(_onChannelCall);
++    WidgetsBinding.instance.addObserver(this);
++    HardwareKeyboard.instance.addHandler(_translateHardwareGamepadKey);
++    AppSettings.gameController.addListener(_onSettingChanged);
++  }
++
++  void detach() {
++    if (!_attached) return;
++    _attached = false;
++    releaseAll();
++    channel.setMethodCallHandler(null);
++    WidgetsBinding.instance.removeObserver(this);
++    HardwareKeyboard.instance.removeHandler(_translateHardwareGamepadKey);
++    AppSettings.gameController.removeListener(_onSettingChanged);
++  }
++
++  void _onSettingChanged() {
++    if (!AppSettings.gameController.value) releaseAll();
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    if (state != AppLifecycleState.resumed) {
++      releaseAll();
++    }
++  }
++
++  Future<void> _onChannelCall(MethodCall call) async {
++    switch (call.method) {
++      case 'event':
++        final args = call.arguments;
++        if (args is Map) {
++          final button = GamepadButton.fromWire(args['button'] as String?);
++          final down = args['down'] == true;
++          if (button != null) handleButton(button, down: down);
++        }
++      case 'stick':
++        final args = call.arguments;
++        if (args is Map) {
++          final x = (args['x'] as num?)?.toDouble() ?? 0;
++          final y = (args['y'] as num?)?.toDouble() ?? 0;
++          handleStick(x, y);
++        }
++      case 'reset':
++        releaseAll();
++      case 'connection':
++        final args = call.arguments;
++        if (args is Map) {
++          final connected = args['connected'] == true;
++          final name = (args['name'] as String?)?.trim();
++          if (!connected) {
++            releaseAll();
++            connectedController.value = null;
++          } else {
++            connectedController.value = (name != null && name.isNotEmpty) ? name : 'Game Controller';
++          }
++          _notifyConnection(connected: connected, name: name);
++        }
++    }
++  }
++
++  void _notifyConnection({required bool connected, String? name}) {
++    if (!AppSettings.gameController.value) return;
++    final ctx = rootNavigatorKey.currentContext;
++    if (ctx == null || !ctx.mounted) return;
++    final label = (name != null && name.isNotEmpty) ? name : 'Game controller';
++    showToast(
++      ctx,
++      Text(connected ? '$label connected' : '$label disconnected', style: const TextStyle(fontSize: 13)),
++      icon: Icons.sports_esports_rounded,
++    );
++  }
++
++  /// Translates raw Android/TV hardware gamepad keys that Flutter delivers directly to
++  /// [HardwareKeyboard] (L1/R1/L2/R2/Y/Start) into the same media transport events.
++  bool _translateHardwareGamepadKey(KeyEvent event) {
++    if (_dispatching || !AppSettings.gameController.value) return false;
++    final mapped = switch (event.logicalKey) {
++      LogicalKeyboardKey.gameButtonY || LogicalKeyboardKey.gameButtonStart => GamepadButton.start,
++      LogicalKeyboardKey.gameButtonLeft1 => GamepadButton.lb,
++      LogicalKeyboardKey.gameButtonRight1 => GamepadButton.rb,
++      LogicalKeyboardKey.gameButtonLeft2 => GamepadButton.lt,
++      LogicalKeyboardKey.gameButtonRight2 => GamepadButton.rt,
++      _ => null,
++    };
++    if (mapped == null) return false;
++    if (event is KeyDownEvent) {
++      scheduleMicrotask(() => handleButton(mapped, down: true));
++    } else if (event is KeyUpEvent) {
++      scheduleMicrotask(() => handleButton(mapped, down: false));
++    }
++    return true;
++  }
++
++  /// Processes a normalized left-stick position (`x`, `y` in `[-1, 1]`, `+y` = up).
++  void handleStick(double x, double y) {
++    if (!AppSettings.gameController.value) return;
++    final (released, pressed) = _stick.update(x, y);
++    if (released != null) handleButton(released, down: false);
++    if (pressed != null) handleButton(pressed, down: true);
++  }
++
++  /// Processes a normalized gamepad button press or release.
++  void handleButton(GamepadButton button, {required bool down}) {
++    if (!AppSettings.gameController.value) {
++      if (!down && _pressed.contains(button)) _releaseButton(button);
++      return;
++    }
++
++    if (down) {
++      // Opposite directional key must release cleanly before the new direction engages.
++      final opp = button.opposite;
++      if (opp != null && _pressed.contains(opp)) {
++        _releaseButton(opp);
++      }
++      if (!_pressed.add(button)) return;
++
++      if (button.isDirection || button == GamepadButton.a || button == GamepadButton.b || button == GamepadButton.x) {
++        InputModeTracker.reportNonPointerInput();
++      }
++      _sendKey(button, isDown: true);
++      if (button.repeatable) _armRepeat(button);
++    } else {
++      _releaseButton(button);
++    }
++  }
++
++  void _releaseButton(GamepadButton button) {
++    _repeatTimers.remove(button)?.cancel();
++    if (!_pressed.remove(button)) return;
++    _sendKey(button, isDown: false);
++  }
++
++  void _armRepeat(GamepadButton button) {
++    _repeatTimers.remove(button)?.cancel();
++    _repeatTimers[button] = Timer(initialRepeatDelay, () {
++      if (!_pressed.contains(button) || !AppSettings.gameController.value) return;
++      _sendKey(button, isRepeat: true);
++      _repeatTimers[button] = Timer.periodic(repeatInterval, (t) {
++        if (!_pressed.contains(button) || !AppSettings.gameController.value) {
++          t.cancel();
++          _repeatTimers.remove(button);
++          return;
++        }
++        _sendKey(button, isRepeat: true);
++      });
++    });
++  }
++
++  /// Releases every currently held button and cancels all repeat timers (called on disconnect,
++  /// focus loss, app backgrounding, or when controller input is turned off).
++  void releaseAll() {
++    _stick.reset();
++    for (final timer in _repeatTimers.values) {
++      timer.cancel();
++    }
++    _repeatTimers.clear();
++    for (final button in _pressed.toList()) {
++      _pressed.remove(button);
++      _sendKey(button, isDown: false);
++    }
++  }
++
++  void _sendKey(GamepadButton button, {bool isDown = false, bool isRepeat = false}) {
++    final (physical, logical) = keyMappingFor(button);
++    final stamp = Duration(microseconds: DateTime.now().microsecondsSinceEpoch);
++
++    final KeyEvent event;
++    if (isRepeat) {
++      event = KeyRepeatEvent(
++        physicalKey: physical,
++        logicalKey: logical,
++        timeStamp: stamp,
++        deviceType: ui.KeyEventDeviceType.gamepad,
++      );
++    } else if (isDown) {
++      event = KeyDownEvent(
++        physicalKey: physical,
++        logicalKey: logical,
++        timeStamp: stamp,
++        synthesized: true,
++        deviceType: ui.KeyEventDeviceType.gamepad,
++      );
++    } else {
++      event = KeyUpEvent(
++        physicalKey: physical,
++        logicalKey: logical,
++        timeStamp: stamp,
++        synthesized: true,
++        deviceType: ui.KeyEventDeviceType.gamepad,
++      );
++    }
++
++    final testDispatcher = _testDispatcher;
++    if (testDispatcher != null) {
++      testDispatcher(event);
++      return;
++    }
++
++    // Keep HardwareKeyboard's pressed-key invariants strictly intact so Flutter never asserts
++    // on duplicate KeyDown or unmatched KeyUp (e.g. if the same arrow key is held on keyboard).
++    final pressedNow = HardwareKeyboard.instance.physicalKeysPressed.contains(physical);
++    if (isDown && pressedNow) return;
++    if ((isRepeat || !isDown) && !pressedNow) return;
++
++    _dispatching = true;
++    try {
++      HardwareKeyboard.instance.handleKeyEvent(event);
++      observeSimulatedKeyEvent(event);
++      // FocusManager binds to keyEventManager.keyMessageHandler in Flutter's engine.
++      // ignore: deprecated_member_use
++      final handler = ServicesBinding.instance.keyEventManager.keyMessageHandler;
++      // ignore: deprecated_member_use
++      handler?.call(KeyMessage(<KeyEvent>[event], null));
++    } finally {
++      _dispatching = false;
++    }
++  }
++}
+diff --git a/lib/main.dart b/lib/main.dart
+index 32fc623..14b24c2 100644
+--- a/lib/main.dart
++++ b/lib/main.dart
+@@ -46,6 +46,7 @@ import 'core/logs/perf.dart';
+ import 'core/theme.dart';
+ import 'core/tv_theme.dart' show tvLook;
+ import 'dpad/dpad_root.dart';
++import 'dpad/gamepad_service.dart';
+ import 'dpad/input_mode_tracker.dart';
+ import 'core/platform/apple_tv.dart';
+ import 'core/platform/device_performance.dart';
+@@ -223,6 +224,7 @@ Future<void> main() async {
+   }
+ 
+   runApp(const VyseApp());
++  GamepadService.instance.attach();
+   // (an LG TV: the remote's Back key is asked for again once the first page is up)
+   if (WebOS.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(WebosWindow.keepBackKey()));
+   // (an Android TV: a renderer picked in Settings drew, so it stays picked)
 diff --git a/lib/screens/anime/anime_page.dart b/lib/screens/anime/anime_page.dart
 index 97e0243..a8ccd51 100644
 --- a/lib/screens/anime/anime_page.dart
@@ -5026,10 +5697,10 @@ index 4111547..b85e6af 100644
      if (widget.auto && !old.auto) _timer.forward(from: 0);
      if (!widget.auto && old.auto) _timer.reset();
 diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
-index 129c891..abfa403 100644
+index 129c891..df99976 100644
 --- a/lib/screens/profile/profile_page.dart
 +++ b/lib/screens/profile/profile_page.dart
-@@ -1801,6 +1801,24 @@ class _PlaybackTab extends StatelessWidget {
+@@ -1801,6 +1801,25 @@ class _PlaybackTab extends StatelessWidget {
              trailing: _Toggle(AppSettings.p2pStreaming),
            ),
            _Row(title: 'Auto next episode', subtitle: 'Play the next episode when one ends', trailing: _Toggle(AppSettings.autoNext)),
@@ -5051,6 +5722,7 @@ index 129c891..abfa403 100644
 +                  ),
 +          ),
 +          _Row(title: 'Content warning', subtitle: 'Show Netflix-style advisory (violence, profanity, nudity, alcohol/drugs) when playback starts', trailing: _Toggle(AppSettings.contentWarning)),
++          _Row(title: 'Game controller', subtitle: 'Navigate with Xbox, PlayStation, or other controllers (A/✕ Select · B/○ Back · LB/RB Episodes · LT/RT Seek · Start Play/Pause)', trailing: _Toggle(AppSettings.gameController)),
            _Row(title: 'Auto-enable subtitles', subtitle: 'Turn on captions in your language when a video starts', trailing: _Toggle(AppSettings.autoSubtitles)),
            ValueListenableBuilder(
              valueListenable: AppSettings.seekSeconds,
@@ -5520,13 +6192,396 @@ index e78770e..e4c0a25 100644
  class _ChipSection extends StatelessWidget {
    const _ChipSection({required this.title, required this.icon, required this.children});
    final String title;
+diff --git a/linux/runner/my_application.cc b/linux/runner/my_application.cc
+index 744d652..112ff58 100644
+--- a/linux/runner/my_application.cc
++++ b/linux/runner/my_application.cc
+@@ -1,5 +1,13 @@
+ #include "my_application.h"
+ 
++#include <errno.h>
++#include <fcntl.h>
++#include <linux/joystick.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
+ #include <flutter_linux/flutter_linux.h>
+ #ifdef GDK_WINDOWING_X11
+ #include <gdk/gdkx.h>
+@@ -37,9 +45,163 @@ static bool enable_video_plane_transparency(GtkWindow* window, FlView* view) {
+ #endif
+ }
+ 
++struct LinuxGamepadState {
++  FlMethodChannel* channel = nullptr;
++  GtkWindow* window = nullptr;
++  int fds[4] = {-1, -1, -1, -1};
++  char names[4][128] = {{0}};
++  double stick_x[4] = {0, 0, 0, 0};
++  double stick_y[4] = {0, 0, 0, 0};
++  int hat_x[4] = {0, 0, 0, 0};
++  int hat_y[4] = {0, 0, 0, 0};
++  bool lt_down[4] = {false, false, false, false};
++  bool rt_down[4] = {false, false, false, false};
++  bool was_active = false;
++  int scan_ticks = 120;
++  guint timer_id = 0;
++};
++
++static void send_gamepad_button(FlMethodChannel* channel, const char* button, bool down) {
++  if (!channel) return;
++  g_autoptr(FlValue) args = fl_value_new_map();
++  fl_value_set_string_take(args, "button", fl_value_new_string(button));
++  fl_value_set_string_take(args, "down", fl_value_new_bool(down));
++  fl_method_channel_invoke_method(channel, "event", args, nullptr, nullptr, nullptr);
++}
++
++static void send_gamepad_stick(FlMethodChannel* channel, double x, double y) {
++  if (!channel) return;
++  g_autoptr(FlValue) args = fl_value_new_map();
++  fl_value_set_string_take(args, "x", fl_value_new_float(x));
++  fl_value_set_string_take(args, "y", fl_value_new_float(y));
++  fl_method_channel_invoke_method(channel, "stick", args, nullptr, nullptr, nullptr);
++}
++
++static void send_gamepad_connection(FlMethodChannel* channel, bool connected, const char* name) {
++  if (!channel) return;
++  g_autoptr(FlValue) args = fl_value_new_map();
++  fl_value_set_string_take(args, "connected", fl_value_new_bool(connected));
++  fl_value_set_string_take(args, "name", fl_value_new_string(name && name[0] ? name : "Game Controller"));
++  fl_method_channel_invoke_method(channel, "connection", args, nullptr, nullptr, nullptr);
++}
++
++static gboolean poll_linux_gamepads(gpointer user_data) {
++  auto* gp = static_cast<LinuxGamepadState*>(user_data);
++  if (!gp || !gp->channel || !gp->window) return G_SOURCE_REMOVE;
++
++  const bool active = gtk_window_is_active(gp->window) != FALSE;
++  if (gp->was_active && !active) {
++    fl_method_channel_invoke_method(gp->channel, "reset", nullptr, nullptr, nullptr, nullptr);
++  }
++  gp->was_active = active;
++
++  if (++gp->scan_ticks >= 120) {
++    gp->scan_ticks = 0;
++    for (int i = 0; i < 4; ++i) {
++      if (gp->fds[i] >= 0) continue;
++      char path[32];
++      snprintf(path, sizeof(path), "/dev/input/js%d", i);
++      const int fd = open(path, O_RDONLY | O_NONBLOCK);
++      if (fd >= 0) {
++        gp->fds[i] = fd;
++        gp->names[i][0] = '\0';
++        if (ioctl(fd, JSIOCGNAME(sizeof(gp->names[i])), gp->names[i]) < 0) {
++          snprintf(gp->names[i], sizeof(gp->names[i]), "Game Controller");
++        }
++        gp->stick_x[i] = 0;
++        gp->stick_y[i] = 0;
++        gp->hat_x[i] = 0;
++        gp->hat_y[i] = 0;
++        gp->lt_down[i] = false;
++        gp->rt_down[i] = false;
++        send_gamepad_connection(gp->channel, true, gp->names[i]);
++      }
++    }
++  }
++
++  for (int i = 0; i < 4; ++i) {
++    if (gp->fds[i] < 0) continue;
++    struct js_event ev;
++    while (true) {
++      const ssize_t n = read(gp->fds[i], &ev, sizeof(ev));
++      if (n == static_cast<ssize_t>(sizeof(ev))) {
++        const bool is_init = (ev.type & JS_EVENT_INIT) != 0;
++        const uint8_t type = ev.type & ~JS_EVENT_INIT;
++        if (is_init || !active) continue;
++        if (type == JS_EVENT_BUTTON) {
++          const char* btn = nullptr;
++          switch (ev.number) {
++            case 0: btn = "a"; break;
++            case 1: btn = "b"; break;
++            case 2: btn = "x"; break;
++            case 3: btn = "y"; break;
++            case 4: btn = "lb"; break;
++            case 5: btn = "rb"; break;
++            case 6: btn = "select"; break;
++            case 7: btn = "start"; break;
++            default: break;
++          }
++          if (btn) send_gamepad_button(gp->channel, btn, ev.value != 0);
++        } else if (type == JS_EVENT_AXIS) {
++          if (ev.number == 0) {
++            gp->stick_x[i] = static_cast<double>(ev.value) / 32767.0;
++            send_gamepad_stick(gp->channel, gp->stick_x[i], gp->stick_y[i]);
++          } else if (ev.number == 1) {
++            gp->stick_y[i] = -static_cast<double>(ev.value) / 32767.0;
++            send_gamepad_stick(gp->channel, gp->stick_x[i], gp->stick_y[i]);
++          } else if (ev.number == 6) {
++            const int hx = ev.value > 16384 ? 1 : (ev.value < -16384 ? -1 : 0);
++            if (hx != gp->hat_x[i]) {
++              if (gp->hat_x[i] == -1) send_gamepad_button(gp->channel, "left", false);
++              if (gp->hat_x[i] == 1) send_gamepad_button(gp->channel, "right", false);
++              gp->hat_x[i] = hx;
++              if (hx == -1) send_gamepad_button(gp->channel, "left", true);
++              if (hx == 1) send_gamepad_button(gp->channel, "right", true);
++            }
++          } else if (ev.number == 7) {
++            const int hy = ev.value > 16384 ? 1 : (ev.value < -16384 ? -1 : 0);
++            if (hy != gp->hat_y[i]) {
++              if (gp->hat_y[i] == -1) send_gamepad_button(gp->channel, "up", false);
++              if (gp->hat_y[i] == 1) send_gamepad_button(gp->channel, "down", false);
++              gp->hat_y[i] = hy;
++              if (hy == -1) send_gamepad_button(gp->channel, "up", true);
++              if (hy == 1) send_gamepad_button(gp->channel, "down", true);
++            }
++          } else if (ev.number == 2) {
++            if (!gp->lt_down[i] && ev.value > 16384) {
++              gp->lt_down[i] = true;
++              send_gamepad_button(gp->channel, "lt", true);
++            } else if (gp->lt_down[i] && ev.value < 8192) {
++              gp->lt_down[i] = false;
++              send_gamepad_button(gp->channel, "lt", false);
++            }
++          } else if (ev.number == 5) {
++            if (!gp->rt_down[i] && ev.value > 16384) {
++              gp->rt_down[i] = true;
++              send_gamepad_button(gp->channel, "rt", true);
++            } else if (gp->rt_down[i] && ev.value < 8192) {
++              gp->rt_down[i] = false;
++              send_gamepad_button(gp->channel, "rt", false);
++            }
++          }
++        }
++      } else {
++        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
++          close(gp->fds[i]);
++          gp->fds[i] = -1;
++          send_gamepad_connection(gp->channel, false, gp->names[i]);
++        }
++        break;
++      }
++    }
++  }
++  return G_SOURCE_CONTINUE;
++}
++
+ struct _MyApplication {
+   GtkApplication parent_instance;
+   char** dart_entrypoint_arguments;
++  LinuxGamepadState* gamepad;
+ };
+ 
+ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+@@ -115,6 +277,16 @@ static void my_application_activate(GApplication* application) {
+   mpv_audio_listener_plugin_register_with_registrar(
+       fl_plugin_registry_get_registrar_for_plugin(FL_PLUGIN_REGISTRY(view), "MpvAudioListenerPlugin"));
+ 
++  if (!self->gamepad) {
++    self->gamepad = new LinuxGamepadState();
++    self->gamepad->window = window;
++    g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
++    FlEngine* engine = fl_view_get_engine(view);
++    self->gamepad->channel = fl_method_channel_new(
++        fl_engine_get_binary_messenger(engine), "vyse/gamepad", FL_METHOD_CODEC(codec));
++    self->gamepad->timer_id = g_timeout_add(16, poll_linux_gamepads, self->gamepad);
++  }
++
+   gtk_widget_grab_focus(GTK_WIDGET(view));
+ }
+ 
+@@ -160,6 +332,21 @@ static void my_application_shutdown(GApplication* application) {
+ // Implements GObject::dispose.
+ static void my_application_dispose(GObject* object) {
+   MyApplication* self = MY_APPLICATION(object);
++  if (self->gamepad) {
++    if (self->gamepad->timer_id != 0) {
++      g_source_remove(self->gamepad->timer_id);
++      self->gamepad->timer_id = 0;
++    }
++    for (int i = 0; i < 4; ++i) {
++      if (self->gamepad->fds[i] >= 0) {
++        close(self->gamepad->fds[i]);
++        self->gamepad->fds[i] = -1;
++      }
++    }
++    g_clear_object(&self->gamepad->channel);
++    delete self->gamepad;
++    self->gamepad = nullptr;
++  }
+   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
+ }
+diff --git a/macos/Runner/MainFlutterWindow.swift b/macos/Runner/MainFlutterWindow.swift
+index f8eefd9..32bbf67 100644
+--- a/macos/Runner/MainFlutterWindow.swift
++++ b/macos/Runner/MainFlutterWindow.swift
+@@ -1,8 +1,11 @@
+ import Cocoa
+ import FlutterMacOS
++import GameController
+ import window_manager
+ 
+ class MainFlutterWindow: NSWindow {
++  private var gamepadBridge: MacGamepadBridge?
++
+   override func awakeFromNib() {
+     // Full screen is for watching: the menu bar and the title bar hide there, also on a Mac
+     // set to keep its menu bar in full screen. This is that system setting, for VyseTV only.
+@@ -26,12 +29,144 @@ class MainFlutterWindow: NSWindow {
+     MpvAudioPlayerPlugin.registerSecondary(with: flutterViewController.registrar(forPlugin: "MpvAudio2PlayerPlugin"))
+     MpvAudioPlayerPlugin.registerListener(with: flutterViewController.registrar(forPlugin: "MpvAudioListenerPlugin"))
+ 
++    let gamepadRegistrar = flutterViewController.registrar(forPlugin: "VyseGamepadBridge")
++    self.gamepadBridge = MacGamepadBridge(messenger: gamepadRegistrar.messenger, window: self)
++
+     RegisterGeneratedPlugins(registry: flutterViewController)
+ 
+     super.awakeFromNib()
+   }
+ }
+ 
++private final class MacGamepadBridge {
++  private let channel: FlutterMethodChannel
++  private weak var window: NSWindow?
++  private var leftTriggerDown = false
++  private var rightTriggerDown = false
++
++  init(messenger: FlutterBinaryMessenger, window: NSWindow) {
++    self.channel = FlutterMethodChannel(name: "vyse/gamepad", binaryMessenger: messenger)
++    self.window = window
++    if #available(macOS 11.3, *) {
++      GCController.shouldMonitorBackgroundEvents = false
++    }
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(controllerConnected(_:)),
++      name: .GCControllerDidConnect,
++      object: nil
++    )
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(controllerDisconnected(_:)),
++      name: .GCControllerDidDisconnect,
++      object: nil
++    )
++    NotificationCenter.default.addObserver(
++      self,
++      selector: #selector(windowResignedKey(_:)),
++      name: NSWindow.didResignKeyNotification,
++      object: window
++    )
++    for controller in GCController.controllers() {
++      bind(controller, notify: false)
++    }
++  }
++
++  deinit {
++    NotificationCenter.default.removeObserver(self)
++  }
++
++  @objc private func windowResignedKey(_ notification: Notification) {
++    leftTriggerDown = false
++    rightTriggerDown = false
++    DispatchQueue.main.async { [weak self] in
++      self?.channel.invokeMethod("reset", arguments: nil)
++    }
++  }
++
++  @objc private func controllerConnected(_ notification: Notification) {
++    guard let controller = notification.object as? GCController else { return }
++    bind(controller, notify: true)
++  }
++
++  @objc private func controllerDisconnected(_ notification: Notification) {
++    guard let controller = notification.object as? GCController else { return }
++    leftTriggerDown = false
++    rightTriggerDown = false
++    let name = controller.vendorName ?? "Game Controller"
++    DispatchQueue.main.async { [weak self] in
++      self?.channel.invokeMethod("connection", arguments: ["connected": false, "name": name])
++    }
++  }
++
++  private func sendButton(_ button: String, down: Bool) {
++    DispatchQueue.main.async { [weak self] in
++      guard let self = self, NSApp.isActive, self.window?.isKeyWindow == true else { return }
++      self.channel.invokeMethod("event", arguments: ["button": button, "down": down])
++    }
++  }
++
++  private func sendStick(x: Float, y: Float) {
++    DispatchQueue.main.async { [weak self] in
++      guard let self = self, NSApp.isActive, self.window?.isKeyWindow == true else { return }
++      self.channel.invokeMethod("stick", arguments: ["x": Double(x), "y": Double(y)])
++    }
++  }
++
++  private func bind(_ controller: GCController, notify: Bool) {
++    if let pad = controller.extendedGamepad {
++      pad.dpad.up.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("up", down: pressed) }
++      pad.dpad.down.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("down", down: pressed) }
++      pad.dpad.left.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("left", down: pressed) }
++      pad.dpad.right.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("right", down: pressed) }
++      pad.leftThumbstick.valueChangedHandler = { [weak self] _, x, y in self?.sendStick(x: x, y: y) }
++      pad.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("a", down: pressed) }
++      pad.buttonB.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("b", down: pressed) }
++      pad.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("x", down: pressed) }
++      pad.buttonY.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("y", down: pressed) }
++      pad.leftShoulder.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("lb", down: pressed) }
++      pad.rightShoulder.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("rb", down: pressed) }
++      pad.buttonMenu.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("start", down: pressed) }
++      pad.buttonOptions?.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("select", down: pressed) }
++      pad.leftTrigger.valueChangedHandler = { [weak self] _, value, _ in
++        guard let self = self else { return }
++        if !self.leftTriggerDown && value > 0.5 {
++          self.leftTriggerDown = true
++          self.sendButton("lt", down: true)
++        } else if self.leftTriggerDown && value < 0.3 {
++          self.leftTriggerDown = false
++          self.sendButton("lt", down: false)
++        }
++      }
++      pad.rightTrigger.valueChangedHandler = { [weak self] _, value, _ in
++        guard let self = self else { return }
++        if !self.rightTriggerDown && value > 0.5 {
++          self.rightTriggerDown = true
++          self.sendButton("rt", down: true)
++        } else if self.rightTriggerDown && value < 0.3 {
++          self.rightTriggerDown = false
++          self.sendButton("rt", down: false)
++        }
++      }
++    } else if let micro = controller.microGamepad {
++      micro.dpad.up.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("up", down: pressed) }
++      micro.dpad.down.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("down", down: pressed) }
++      micro.dpad.left.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("left", down: pressed) }
++      micro.dpad.right.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("right", down: pressed) }
++      micro.buttonA.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("a", down: pressed) }
++      micro.buttonX.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("x", down: pressed) }
++      micro.buttonMenu.pressedChangedHandler = { [weak self] _, _, pressed in self?.sendButton("b", down: pressed) }
++    }
++    if notify {
++      let name = controller.vendorName ?? "Game Controller"
++      DispatchQueue.main.async { [weak self] in
++        self?.channel.invokeMethod("connection", arguments: ["connected": true, "name": name])
++      }
++    }
++  }
++}
++
+ // The window's delegate is the window_manager plugin's object, and it leaves one question
+ // unanswered: what full screen should hide. This answers it the way upstream's own window does:
+ // the menu bar, the title bar and the Dock all stay out of the way until the pointer goes to
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..9d163c5
+index 0000000..b23ea18
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1524 @@
 +import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
 +import 'package:vyse_tv/data/anime/anilist.dart';
@@ -5537,6 +6592,7 @@ index 0000000..9d163c5
 +import 'package:vyse_tv/data/catalog/franchise.dart';
 +import 'package:vyse_tv/data/catalog/tmdb.dart';
 +import 'package:vyse_tv/data/subtitles/subtitles.dart' as sub;
++import 'package:vyse_tv/dpad/gamepad_service.dart';
 +import 'package:vyse_tv/screens/player/content_warning_overlay.dart';
 +import 'package:vyse_tv/screens/player/player_chrome.dart';
 +import 'package:vyse_tv/screens/player/player_episodes.dart';
@@ -6890,4 +7946,420 @@ index 0000000..9d163c5
 +      expect(hiddenOpacity.opacity, 0);
 +    });
 +  });
++
++  group('Game Controller', () {
++    test('GamepadStickMapper applies deadzone hysteresis and dominant-axis lock cleanly', () {
++      final stick = GamepadStickMapper();
++      expect(stick.update(0.3, 0.2), (null, null));
++      expect(stick.update(0.5, 0.0), (null, null));
++
++      // Engages right at >= 0.55 and stays held inside hysteresis band (0.42 > 0.35)
++      expect(stick.update(0.7, 0.2), (null, GamepadButton.right));
++      expect(stick.update(0.42, 0.1), (null, null));
++
++      // Snapping directly to left releases right and presses left atomically
++      expect(stick.update(-0.8, 0.0), (GamepadButton.right, GamepadButton.left));
++
++      // Dropping below release threshold (0.35) releases cleanly
++      expect(stick.update(-0.2, 0.0), (GamepadButton.left, null));
++      expect(stick.active, isNull);
++
++      // Vertical dominant axis wins cleanly
++      expect(stick.update(0.25, 0.85), (null, GamepadButton.up));
++      expect(stick.reset(), GamepadButton.up);
++      expect(stick.active, isNull);
++    });
++
++    testWidgets('GamepadService dispatches clean key edges, repeats directions only, and releases all on reset', (tester) async {
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++      AppSettings.gameController.set(true);
++
++      final events = <KeyEvent>[];
++      final gp = GamepadService.instance;
++      gp.releaseAll();
++      gp.setTestDispatcher(events.add);
++      addTearDown(() {
++        gp.releaseAll();
++        gp.setTestDispatcher(null);
++      });
++
++      // Face button A sends KeyDown + KeyUp and never spams repeats when held
++      gp.handleButton(GamepadButton.a, down: true);
++      await tester.pump(const Duration(milliseconds: 600));
++      expect(events.length, 1);
++      expect(events.single, isA<KeyDownEvent>());
++      expect(events.single.logicalKey, LogicalKeyboardKey.gameButtonA);
++
++      gp.handleButton(GamepadButton.a, down: false);
++      expect(events.length, 2);
++      expect(events.last, isA<KeyUpEvent>());
++
++      // Opposite direction releases left before pressing right
++      events.clear();
++      gp.handleButton(GamepadButton.left, down: true);
++      gp.handleButton(GamepadButton.right, down: true);
++      expect(events.map((e) => (e.runtimeType, e.logicalKey)).toList(), [
++        (KeyDownEvent, LogicalKeyboardKey.arrowLeft),
++        (KeyUpEvent, LogicalKeyboardKey.arrowLeft),
++        (KeyDownEvent, LogicalKeyboardKey.arrowRight),
++      ]);
++
++      // Holding right repeats cleanly after initial delay
++      await tester.pump(const Duration(milliseconds: 500));
++      expect(events.whereType<KeyRepeatEvent>().where((e) => e.logicalKey == LogicalKeyboardKey.arrowRight).isNotEmpty, isTrue);
++
++      // releaseAll cancels repeats and emits KeyUp cleanly
++      gp.releaseAll();
++      final countAfterRelease = events.length;
++      expect(events.last, isA<KeyUpEvent>());
++      expect(events.last.logicalKey, LogicalKeyboardKey.arrowRight);
++      await tester.pump(const Duration(milliseconds: 400));
++      expect(events.length, countAfterRelease);
++
++      // Shoulder/trigger/start mappings
++      events.clear();
++      for (final btn in const [
++        GamepadButton.b,
++        GamepadButton.x,
++        GamepadButton.y,
++        GamepadButton.lb,
++        GamepadButton.rb,
++        GamepadButton.lt,
++        GamepadButton.rt,
++        GamepadButton.start,
++      ]) {
++        gp.handleButton(btn, down: true);
++        gp.handleButton(btn, down: false);
++      }
++      expect(
++        events.whereType<KeyDownEvent>().map((e) => e.logicalKey).toList(),
++        [
++          LogicalKeyboardKey.gameButtonB,
++          LogicalKeyboardKey.gameButtonX,
++          LogicalKeyboardKey.mediaPlayPause,
++          LogicalKeyboardKey.mediaTrackPrevious,
++          LogicalKeyboardKey.mediaTrackNext,
++          LogicalKeyboardKey.mediaRewind,
++          LogicalKeyboardKey.mediaFastForward,
++          LogicalKeyboardKey.mediaPlayPause,
++        ],
++      );
++
++      // Disabling setting ignores new presses
++      events.clear();
++      AppSettings.gameController.set(false);
++      gp.handleButton(GamepadButton.a, down: true);
++      expect(events, isEmpty);
++      AppSettings.gameController.set(true);
++    });
++
++    testWidgets('GamepadService drives real Flutter FocusManager traversal and button activation end-to-end', (tester) async {
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++      AppSettings.gameController.set(true);
++
++      final gp = GamepadService.instance;
++      gp.setTestDispatcher(null);
++      gp.releaseAll();
++      addTearDown(gp.releaseAll);
++
++      var pressedFirst = 0;
++      var pressedSecond = 0;
++      final focus1 = FocusNode(debugLabel: 'btn1');
++      final focus2 = FocusNode(debugLabel: 'btn2');
++      addTearDown(() {
++        focus1.dispose();
++        focus2.dispose();
++      });
++
++      await tester.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            body: Row(
++              children: [
++                ElevatedButton(focusNode: focus1, onPressed: () => pressedFirst++, child: const Text('First')),
++                ElevatedButton(focusNode: focus2, onPressed: () => pressedSecond++, child: const Text('Second')),
++              ],
++            ),
++          ),
++        ),
++      );
++      focus1.requestFocus();
++      await tester.pump();
++      expect(focus1.hasPrimaryFocus, isTrue);
++
++      // Press right on controller -> moves focus to Second button
++      gp.handleButton(GamepadButton.right, down: true);
++      gp.handleButton(GamepadButton.right, down: false);
++      await tester.pump();
++      expect(focus2.hasPrimaryFocus, isTrue);
++
++      // Press A / Cross on controller -> activates Second button
++      gp.handleButton(GamepadButton.a, down: true);
++      gp.handleButton(GamepadButton.a, down: false);
++      await tester.pump();
++      expect(pressedFirst, 0);
++      expect(pressedSecond, 1);
++    });
++  });
 +}
+diff --git a/windows/runner/flutter_window.cpp b/windows/runner/flutter_window.cpp
+index 087b8d9..31031c8 100644
+--- a/windows/runner/flutter_window.cpp
++++ b/windows/runner/flutter_window.cpp
+@@ -1,13 +1,16 @@
+ #include "flutter_window.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <optional>
+ #include <set>
+ #include <string>
+ #include <vector>
+ 
+ #include <flutter/standard_method_codec.h>
++#include <mmsystem.h>
+ #include <shobjidl.h>
++#include <xinput.h>
+ 
+ #include "flutter/generated_plugin_registrant.h"
+ #include "mpv/display_mode_manager.h"
+@@ -15,6 +18,16 @@
+ 
+ namespace {
+ 
++constexpr UINT_PTR kGamepadTimerId = 0x5659;  // "VY"
++constexpr const char* kGamepadNames[14] = {
++    "up", "down", "left", "right", "a", "b", "x", "y",
++    "lb", "rb", "lt", "rt", "start", "select",
++};
++
++using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
++using JoyGetPosExFn = MMRESULT(WINAPI*)(UINT, LPJOYINFOEX);
++using JoyGetDevCapsWFn = MMRESULT(WINAPI*)(UINT_PTR, LPJOYCAPSW, UINT);
++
+ // A 32-bit icon from straight (not premultiplied) RGBA pixels.
+ HICON IconFromRgba(const std::vector<uint8_t>& rgba, int width, int height) {
+   if (width <= 0 || height <= 0 || rgba.size() < static_cast<size_t>(width) * height * 4) return nullptr;
+@@ -204,6 +217,14 @@ bool FlutterWindow::OnCreate() {
+         }
+       });
+ 
++  gamepad_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
++      flutter_controller_->engine()->messenger(), "vyse/gamepad",
++      &flutter::StandardMethodCodec::GetInstance());
++  xinput_dll_ = LoadLibraryW(L"xinput1_4.dll");
++  if (!xinput_dll_) xinput_dll_ = LoadLibraryW(L"xinput9_1_0.dll");
++  winmm_dll_ = LoadLibraryW(L"winmm.dll");
++  if (GetHandle()) SetTimer(GetHandle(), kGamepadTimerId, 16, nullptr);
++
+   flutter_controller_->engine()->SetNextFrameCallback([&]() {
+     this->Show();
+   });
+@@ -230,7 +251,162 @@ void FlutterWindow::SetBadge(const std::vector<uint8_t>* rgba, int width, int he
+   taskbar->Release();
+ }
+ 
++void FlutterWindow::ResetGamepad() {
++  gamepad_mask_ = 0;
++  gamepad_stick_x_ = 0.0;
++  gamepad_stick_y_ = 0.0;
++  if (gamepad_channel_) {
++    gamepad_channel_->InvokeMethod("reset", nullptr);
++  }
++}
++
++void FlutterWindow::PollGamepad() {
++  if (!gamepad_channel_) return;
++  HWND hwnd = GetHandle();
++  if (!hwnd || GetForegroundWindow() != hwnd) return;
++
++  bool any_connected = false;
++  std::string active_name;
++  uint32_t mask = 0;
++  double stick_x = 0.0;
++  double stick_y = 0.0;
++
++  if (xinput_dll_) {
++    auto get_state = reinterpret_cast<XInputGetStateFn>(GetProcAddress(xinput_dll_, "XInputGetState"));
++    if (get_state) {
++      for (DWORD i = 0; i < 4; ++i) {
++        XINPUT_STATE st = {};
++        if (get_state(i, &st) != ERROR_SUCCESS) continue;
++        any_connected = true;
++        if (active_name.empty()) active_name = "Xbox Controller";
++        const WORD b = st.Gamepad.wButtons;
++        if (b & XINPUT_GAMEPAD_DPAD_UP) mask |= (1u << 0);
++        if (b & XINPUT_GAMEPAD_DPAD_DOWN) mask |= (1u << 1);
++        if (b & XINPUT_GAMEPAD_DPAD_LEFT) mask |= (1u << 2);
++        if (b & XINPUT_GAMEPAD_DPAD_RIGHT) mask |= (1u << 3);
++        if (b & XINPUT_GAMEPAD_A) mask |= (1u << 4);
++        if (b & XINPUT_GAMEPAD_B) mask |= (1u << 5);
++        if (b & XINPUT_GAMEPAD_X) mask |= (1u << 6);
++        if (b & XINPUT_GAMEPAD_Y) mask |= (1u << 7);
++        if (b & XINPUT_GAMEPAD_LEFT_SHOULDER) mask |= (1u << 8);
++        if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) mask |= (1u << 9);
++        if (st.Gamepad.bLeftTrigger > 128) mask |= (1u << 10);
++        if (st.Gamepad.bRightTrigger > 128) mask |= (1u << 11);
++        if (b & XINPUT_GAMEPAD_START) mask |= (1u << 12);
++        if (b & XINPUT_GAMEPAD_BACK) mask |= (1u << 13);
++
++        const double lx = std::clamp(static_cast<double>(st.Gamepad.sThumbLX) / 32767.0, -1.0, 1.0);
++        const double ly = std::clamp(static_cast<double>(st.Gamepad.sThumbLY) / 32767.0, -1.0, 1.0);
++        if (std::abs(lx) + std::abs(ly) > std::abs(stick_x) + std::abs(stick_y)) {
++          stick_x = lx;
++          stick_y = ly;
++        }
++      }
++    }
++  }
++
++  // Native PlayStation DualShock 4 / DualSense (Sony VID 0x054C) and generic HID controllers.
++  if (winmm_dll_) {
++    auto joy_pos = reinterpret_cast<JoyGetPosExFn>(GetProcAddress(winmm_dll_, "joyGetPosEx"));
++    auto joy_caps = reinterpret_cast<JoyGetDevCapsWFn>(GetProcAddress(winmm_dll_, "joyGetDevCapsW"));
++    if (joy_pos && joy_caps) {
++      for (UINT j = 0; j < 4; ++j) {
++        JOYCAPSW caps = {};
++        if (joy_caps(j, &caps, sizeof(caps)) != JOYERR_NOERROR) continue;
++        const bool is_sony = (caps.wMid == 0x054C);
++        const bool is_nintendo = (caps.wMid == 0x057E);
++        if (any_connected && !is_sony && !is_nintendo) continue;
++
++        JOYINFOEX ji = {};
++        ji.dwSize = sizeof(ji);
++        ji.dwFlags = JOY_RETURNBUTTONS | JOY_RETURNPOV | JOY_RETURNX | JOY_RETURNY;
++        if (joy_pos(j, &ji) != JOYERR_NOERROR) continue;
++        any_connected = true;
++        if (active_name.empty()) {
++          active_name = is_sony ? "PlayStation Controller" : (is_nintendo ? "Switch Controller" : "Game Controller");
++        }
++        const DWORD btn = ji.dwButtons;
++        if (ji.dwPOV != JOY_POVCENTERED && ji.dwPOV < 36000) {
++          if (ji.dwPOV >= 31500 || ji.dwPOV <= 4500) mask |= (1u << 0);
++          if (ji.dwPOV >= 4500 && ji.dwPOV <= 13500) mask |= (1u << 3);
++          if (ji.dwPOV >= 13500 && ji.dwPOV <= 22500) mask |= (1u << 1);
++          if (ji.dwPOV >= 22500 && ji.dwPOV <= 31500) mask |= (1u << 2);
++        }
++        if (is_sony) {
++          if (btn & 0x0002u) mask |= (1u << 4);   // Cross -> a
++          if (btn & 0x0004u) mask |= (1u << 5);   // Circle -> b
++          if (btn & 0x0001u) mask |= (1u << 6);   // Square -> x
++          if (btn & 0x0008u) mask |= (1u << 7);   // Triangle -> y
++          if (btn & 0x0010u) mask |= (1u << 8);   // L1 -> lb
++          if (btn & 0x0020u) mask |= (1u << 9);   // R1 -> rb
++          if (btn & 0x0040u) mask |= (1u << 10);  // L2 -> lt
++          if (btn & 0x0080u) mask |= (1u << 11);  // R2 -> rt
++          if (btn & 0x0200u) mask |= (1u << 12);  // Options -> start
++          if (btn & 0x0100u) mask |= (1u << 13);  // Share/Create -> select
++        } else {
++          if (btn & 0x0001u) mask |= (1u << 4);
++          if (btn & 0x0002u) mask |= (1u << 5);
++          if (btn & 0x0004u) mask |= (1u << 6);
++          if (btn & 0x0008u) mask |= (1u << 7);
++          if (btn & 0x0010u) mask |= (1u << 8);
++          if (btn & 0x0020u) mask |= (1u << 9);
++          if (btn & 0x0080u) mask |= (1u << 12);
++          if (btn & 0x0040u) mask |= (1u << 13);
++        }
++        const double lx = std::clamp((static_cast<double>(ji.dwXpos) - 32767.5) / 32767.5, -1.0, 1.0);
++        const double ly = std::clamp(-(static_cast<double>(ji.dwYpos) - 32767.5) / 32767.5, -1.0, 1.0);
++        if (std::abs(lx) + std::abs(ly) > std::abs(stick_x) + std::abs(stick_y)) {
++          stick_x = lx;
++          stick_y = ly;
++        }
++      }
++    }
++  }
++
++  if (any_connected != gamepad_connected_) {
++    gamepad_connected_ = any_connected;
++    const std::string report_name = any_connected ? active_name : gamepad_name_;
++    gamepad_name_ = any_connected ? active_name : "";
++    flutter::EncodableMap args;
++    args[flutter::EncodableValue("connected")] = flutter::EncodableValue(any_connected);
++    args[flutter::EncodableValue("name")] = flutter::EncodableValue(report_name);
++    gamepad_channel_->InvokeMethod("connection", std::make_unique<flutter::EncodableValue>(args));
++  }
++
++  const uint32_t diff = mask ^ gamepad_mask_;
++  if (diff != 0) {
++    gamepad_mask_ = mask;
++    for (int bit = 0; bit < 14; ++bit) {
++      if ((diff & (1u << bit)) == 0) continue;
++      const bool down = (mask & (1u << bit)) != 0;
++      flutter::EncodableMap args;
++      args[flutter::EncodableValue("button")] = flutter::EncodableValue(std::string(kGamepadNames[bit]));
++      args[flutter::EncodableValue("down")] = flutter::EncodableValue(down);
++      gamepad_channel_->InvokeMethod("event", std::make_unique<flutter::EncodableValue>(args));
++    }
++  }
++
++  if (std::abs(stick_x - gamepad_stick_x_) > 0.03 || std::abs(stick_y - gamepad_stick_y_) > 0.03) {
++    gamepad_stick_x_ = stick_x;
++    gamepad_stick_y_ = stick_y;
++    flutter::EncodableMap args;
++    args[flutter::EncodableValue("x")] = flutter::EncodableValue(stick_x);
++    args[flutter::EncodableValue("y")] = flutter::EncodableValue(stick_y);
++    gamepad_channel_->InvokeMethod("stick", std::make_unique<flutter::EncodableValue>(args));
++  }
++}
++
+ void FlutterWindow::OnDestroy() {
++  if (GetHandle()) KillTimer(GetHandle(), kGamepadTimerId);
++  gamepad_channel_ = nullptr;
++  if (xinput_dll_) {
++    FreeLibrary(xinput_dll_);
++    xinput_dll_ = nullptr;
++  }
++  if (winmm_dll_) {
++    FreeLibrary(winmm_dll_);
++    winmm_dll_ = nullptr;
++  }
+   taskbar_channel_ = nullptr;
+   fonts_channel_ = nullptr;
+   if (badge_icon_) {
+@@ -259,6 +435,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
+   }
+ 
+   switch (message) {
++    case WM_TIMER:
++      if (wparam == kGamepadTimerId) {
++        PollGamepad();
++        return 0;
++      }
++      break;
++    case WM_ACTIVATE:
++      if (LOWORD(wparam) == WA_INACTIVE) {
++        ResetGamepad();
++      }
++      break;
+     case WM_DISPLAYCHANGE:
+       // One bounded, serialized retry for a display that may have reconnected.
+       mpv::DisplayModeManager::RecoverIfNeeded();
+diff --git a/windows/runner/flutter_window.h b/windows/runner/flutter_window.h
+index 9e9e89d..6731f87 100644
+--- a/windows/runner/flutter_window.h
++++ b/windows/runner/flutter_window.h
+@@ -42,9 +42,20 @@ class FlutterWindow : public Win32Window {
+   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> process_channel_;
+   // Installed font families, for Settings > Subtitles (libass finds them by name).
+   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> fonts_channel_;
++  // "vyse/gamepad": Xbox (XInput) and PlayStation/HID (winmm) controller bridge.
++  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> gamepad_channel_;
++  HMODULE xinput_dll_ = nullptr;
++  HMODULE winmm_dll_ = nullptr;
++  uint32_t gamepad_mask_ = 0;
++  double gamepad_stick_x_ = 0.0;
++  double gamepad_stick_y_ = 0.0;
++  bool gamepad_connected_ = false;
++  std::string gamepad_name_;
+   HANDLE kill_job_ = nullptr;
+   HICON badge_icon_ = nullptr;
+   void SetBadge(const std::vector<uint8_t>* rgba, int width, int height, const std::wstring& label);
++  void PollGamepad();
++  void ResetGamepad();
+ };
+ 
+ #endif  // RUNNER_FLUTTER_WINDOW_H_
