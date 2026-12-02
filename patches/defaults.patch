@@ -481,10 +481,20 @@ index a8419ad..9abf068 100644
  
  const _card = '''
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 385103e..3201a76 100644
+index 385103e..6c82b2b 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
-@@ -115,6 +115,18 @@ class AppSettings {
+@@ -108,6 +108,9 @@ class AppSettings {
+   // Party: people whose messages make no sound or notification (user ids, comma-separated)
+   static final partyMuted = Setting<String>('party.muted', '');
+ 
++  // Temporary Private Friends & Watch Together plugin in Party (toggleable in Settings > About)
++  static final peerFriends = Setting<bool>('party.peerFriends', true);
++
+   // Anime: adult titles may show (turned on in the filters, after saying you're 18 or older)
+   static final animeAdult = Setting<bool>('anime.adult', false);
+ 
+@@ -115,6 +118,18 @@ class AppSettings {
    // when there is one), as last picked by hand
    static final animeAudio = Setting<String>('anime.audio', '');
  
@@ -503,7 +513,7 @@ index 385103e..3201a76 100644
    // Stremio addons you installed (JSON list; their links can hold your debrid keys, so they
    // travel only to your own account)
    static final addons = Setting<String>('addons.list', '[]');
-@@ -122,6 +134,9 @@ class AppSettings {
+@@ -122,6 +137,9 @@ class AppSettings {
    // Playback
    static final streamingMode = Setting<bool>('play.streaming', true);
    static final autoNext = Setting<bool>('play.autoNext', true);
@@ -513,7 +523,7 @@ index 385103e..3201a76 100644
    static final autoplayBest = Setting<bool>('play.autoplayBest', false);
    // Your own order for it (AutoplayOrder): its steps as JSON, '' for the built-in order; and
    // whether something outside your steps may play when none of them has a source
-@@ -216,6 +231,8 @@ class AppSettings {
+@@ -216,6 +234,8 @@ class AppSettings {
    static final renderer = Setting<String>('device.renderer', '');
    // The picture's shape on this screen: 'fit', 'fill' or 'stretch' (screens/player/picture_shape.dart).
    static final pictureShape = Setting<String>('device.shape', 'fit');
@@ -522,7 +532,15 @@ index 385103e..3201a76 100644
    // A phone or tablet: the player turns the screen sideways as it opens (off: it goes the way
    // the device is held)
    static final playSideways = Setting<bool>('device.playSideways', true);
-@@ -290,14 +307,14 @@ class AppSettings {
+@@ -241,6 +261,7 @@ class AppSettings {
+   // Updates: whether VyseTV looks for a newer version by itself, and a version you said no to.
+   static final updateAuto = Setting<bool>('device.update.auto', true);
+   static final updateSkipped = Setting<String>('device.update.skipped', '');
++  static final pluginUpdateSkipped = Setting<String>('device.pluginUpdate.skipped', '');
+ 
+   // Addons: when their manifests were last read again (ms since 1970), to keep them current.
+   static final addonsRefreshed = Setting<int>('device.addons.refreshed', 0);
+@@ -290,14 +311,14 @@ class AppSettings {
    static List<Setting<Object?>> get _all => [
          displayName, avatarUrl, avatarLabel, themeId, themeMode, themeStyle, phoneNav, uiScale, navOrder, navOff,
          homeCards, homeCardSize, homeHero, homeCategories, homeLogos, homeNames,
@@ -533,14 +551,15 @@ index 385103e..3201a76 100644
          subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
          subtitleShadow, subtitleShadowColor, subtitleBlur, subtitleSpacing, subtitleTop, subtitleLift, subtitleOnPicture, subtitleAss,
 -        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, volumeLevelling,
-+        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, videoBrightness, playSideways, autoPip, volumeLevelling,
-         upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, addonsRefreshed,
+-        upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, addonsRefreshed,
 -        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio,
-+        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio, animePreferredServer, animeCaptionProvider, filmPreferredServer, filmAudio, filmSubtitleSource,
++        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, videoBrightness, playSideways, autoPip, volumeLevelling,
++        upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, pluginUpdateSkipped, addonsRefreshed,
++        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, peerFriends, animeAdult, animeAudio, animePreferredServer, animeCaptionProvider, filmPreferredServer, filmAudio, filmSubtitleSource,
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
          dns, dnsUrl, discord, discordTitles,
-@@ -309,6 +326,13 @@ class AppSettings {
+@@ -309,6 +330,13 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
@@ -554,7 +573,7 @@ index 385103e..3201a76 100644
    }
  
    static void _save(String key, Object? v) {
-@@ -341,6 +365,7 @@ class AppSettings {
+@@ -341,6 +369,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -2173,10 +2192,10 @@ index 0000000..d7226a2
 +}
 diff --git a/lib/data/party/peer_friends.dart b/lib/data/party/peer_friends.dart
 new file mode 100644
-index 0000000..c0dfcc0
+index 0000000..85b2a97
 --- /dev/null
 +++ b/lib/data/party/peer_friends.dart
-@@ -0,0 +1,1472 @@
+@@ -0,0 +1,1491 @@
 +import 'dart:async';
 +import 'dart:convert';
 +
@@ -2645,6 +2664,25 @@ index 0000000..c0dfcc0
 +  bool get isReady => _initialized && _keyPair != null;
 +  String get myPeerId => keyPair.peerId;
 +  String get myFriendCode => PeerCrypto.encodeFriendCode(name: displayName.value, publicKey: keyPair.publicKey);
++
++  /// Stops live relay subscriptions and timers while preserving saved friends and chat history.
++  /// Called when the user disables the temporary Private Friends plugin in Settings > About.
++  void pause() {
++    if (!_initialized) return;
++    _initialized = false;
++    _presenceTimer?.cancel();
++    _presenceTimer = null;
++    _inviteExpiryTimer?.cancel();
++    _inviteExpiryTimer = null;
++    for (final t in _typingTimers.values) {
++      t.cancel();
++    }
++    _typingTimers.clear();
++    typingFriends.value = const {};
++    incomingInvite.value = null;
++    activeSession.value = null;
++    _transport.subscribe(const {}, sinceEpochSec: 0, onMessage: (_, _, _) {});
++  }
 +
 +  Future<void> initialize() async {
 +    if (_initialized) return;
@@ -3650,7 +3688,7 @@ index 0000000..c0dfcc0
 +  }
 +}
 diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
-index ad30a57..24be309 100644
+index ad30a57..3f0872f 100644
 --- a/lib/data/phone_edit/phone_settings.dart
 +++ b/lib/data/phone_edit/phone_settings.dart
 @@ -1032,6 +1032,14 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
@@ -3668,25 +3706,45 @@ index ad30a57..24be309 100644
        _Toggle(AppSettings.autoSubtitles, 'Auto-enable subtitles', 'Turn on captions in your language when a video starts'),
        _Choice<int>(AppSettings.seekSeconds, 'Seek amount', [for (final s in const [5, 10, 15, 30]) (s, '${s}s')], sub: 'Per skip, with left and right in the player'),
        _Group('Skip buttons the player offers'),
+@@ -1203,6 +1211,7 @@ List<PhoneSection> phoneSections({required List<SubtitleFontChoice> fonts}) {
+       _Toggle(AppSettings.partyLibrary, 'Show my library', 'Your Party profile shows your My List, liked songs, public playlists and the artists you follow'),
+       _Toggle(AppSettings.musicAutoplay, 'Music autoplay', 'When your queue runs out, keep playing songs like the last one.'),
+       _Toggle(AppSettings.partySounds, 'Party sounds', 'For people coming and going, and for messages'),
++      _Toggle(AppSettings.peerFriends, 'Private Friends & Watch Together', 'Temporary community party chat and watch sync. Turn off for original Party'),
+       _Toggle(AppSettings.updateAuto, 'Check for updates automatically', 'Looks for a new version when VyseTV starts, and tells you'),
+     ]),
+   ];
 diff --git a/lib/data/updates/plugin_release.dart b/lib/data/updates/plugin_release.dart
 new file mode 100644
-index 0000000..ffe1919
+index 0000000..e22988b
 --- /dev/null
 +++ b/lib/data/updates/plugin_release.dart
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,140 @@
 +import 'updater.dart' show UpdateFile, UpdateInfo;
 +
 +/// Current plugin build version. Automatically stamped from the release tag on CI
 +/// via `--dart-define=VYSE_PLUGIN_VERSION=...` and bumped for local builds.
 +const String kPluginBuildVersion = String.fromEnvironment(
 +  'VYSE_PLUGIN_VERSION',
-+  defaultValue: '2.8.0',
++  defaultValue: '2.9.0',
 +);
 +
 +const String kPluginReleaseApiUrl =
 +    'https://api.github.com/repos/2wnontop/davids-vysetv-plugins/releases/latest';
 +const String kPluginReleasesPageUrl =
 +    'https://github.com/2wnontop/davids-vysetv-plugins/releases/latest';
++
++const String kOfficialVysePubspecUrl =
++    'https://raw.githubusercontent.com/ayman700-UX/VyseTV/main/pubspec.yaml';
++const String kOfficialVyseRepoUrl =
++    'https://github.com/ayman700-UX/VyseTV';
++
++/// Extracts the base semver (e.g. `1.0.8` from `version: 1.0.8+9`) from a pubspec.yaml body.
++String? parseOfficialPubspecVersion(String pubspecYaml) {
++  final m = RegExp(r'^\s*version\s*:\s*([0-9]+(?:\.[0-9]+){1,3})', multiLine: true)
++      .firstMatch(pubspecYaml);
++  return m?.group(1);
++}
 +
 +/// Strips a leading `v` or `V` from a Git tag (e.g. `v2.8.0` -> `2.8.0`).
 +String normalizeReleaseTag(String tag) {
@@ -3803,7 +3861,7 @@ index 0000000..ffe1919
 +  );
 +}
 diff --git a/lib/data/updates/updater.dart b/lib/data/updates/updater.dart
-index 7b413a0..203717f 100644
+index 7b413a0..f296986 100644
 --- a/lib/data/updates/updater.dart
 +++ b/lib/data/updates/updater.dart
 @@ -34,13 +34,14 @@ import '../../core/platform/webos.dart';
@@ -3823,7 +3881,39 @@ index 7b413a0..203717f 100644
    final int size;
  
    static UpdateFile? fromJson(Object? j) {
-@@ -170,7 +171,7 @@ class Updater extends ChangeNotifier {
+@@ -105,8 +106,29 @@ enum UpdateStage {
+ }
+ 
+ class Updater extends ChangeNotifier {
+-  Updater._();
+-  static final instance = Updater._();
++  Updater._({
++    required this.label,
++    required this.isPlugins,
++    required this.skippedSetting,
++  });
++
++  /// Official VyseTV app updater (checks official manifest or upstream VyseTV version).
++  static final instance = Updater._(
++    label: 'VyseTV',
++    isPlugins: false,
++    skippedSetting: AppSettings.updateSkipped,
++  );
++
++  /// Community plugin bundle updater (checks 2wnontop/davids-vysetv-plugins GitHub Releases).
++  static final plugins = Updater._(
++    label: "David's Plugins",
++    isPlugins: true,
++    skippedSetting: AppSettings.pluginUpdateSkipped,
++  );
++
++  final String label;
++  final bool isPlugins;
++  final Setting<String> skippedSetting;
+ 
+   /// Where the signed file is asked for, in order. Its signature sits next to it, at the same
+   /// address plus ".sig".
+@@ -170,7 +192,7 @@ class Updater extends ChangeNotifier {
      if (Platform.isAndroid) return 'Downloads it, then Android asks to install';
      if (Platform.isWindows) return 'Downloads it, then VyseTV restarts';
      if (Platform.isLinux) return _appImage == null ? 'Opens the download' : 'Downloads it, then VyseTV restarts';
@@ -3832,7 +3922,7 @@ index 7b413a0..203717f 100644
      return 'Opens the download';
    }
  
-@@ -179,20 +180,32 @@ class Updater extends ChangeNotifier {
+@@ -179,23 +201,38 @@ class Updater extends ChangeNotifier {
      return p == null || p.isEmpty ? null : p;
    }
  
@@ -3852,8 +3942,9 @@ index 7b413a0..203717f 100644
 -    try {
 -      current = (await PackageInfo.fromPlatform()).version;
 -    } catch (_) {}
-+    current = kPluginBuildVersion;
-+    if (current.isEmpty) {
++    if (isPlugins) {
++      current = kPluginBuildVersion;
++    } else {
 +      try {
 +        current = (await PackageInfo.fromPlatform()).version;
 +      } catch (_) {}
@@ -3863,17 +3954,25 @@ index 7b413a0..203717f 100644
 -    // (an LG, Samsung or Apple TV is asked too: it cannot put a package in place by itself,
 -    // but it can say there is a new one, and show a code that takes a phone to it: [byPhone])
 -    // quietly, a little after start-up and then a few times a day while VyseTV stays open
-+    // Check shortly after startup and periodically while running so quick plugin patches pop up promptly.
      if (AppSettings.updateAuto.value) {
 -      Timer(const Duration(seconds: 6), () => unawaited(check()));
-+      Timer(const Duration(seconds: 4), () => unawaited(check()));
++      Timer(Duration(seconds: isPlugins ? 4 : 8), () => unawaited(check()));
      }
 -    _timer ??= Timer.periodic(const Duration(hours: 6), (_) {
-+    _timer ??= Timer.periodic(const Duration(minutes: 15), (_) {
-       if (AppSettings.updateAuto.value && !busy) unawaited(check());
-     });
-     unawaited(_tidy());
-@@ -253,41 +266,33 @@ class Updater extends ChangeNotifier {
+-      if (AppSettings.updateAuto.value && !busy) unawaited(check());
+-    });
+-    unawaited(_tidy());
++    _timer ??= Timer.periodic(
++      isPlugins ? const Duration(minutes: 15) : const Duration(hours: 6),
++      (_) {
++        if (AppSettings.updateAuto.value && !busy) unawaited(check());
++      },
++    );
++    if (!isPlugins) unawaited(_tidy());
+   }
+ 
+   static Future<String> _platformKey() async {
+@@ -253,38 +290,79 @@ class Updater extends ChangeNotifier {
      error = null;
      notifyListeners();
      try {
@@ -3891,11 +3990,60 @@ index 7b413a0..203717f 100644
 -          ]).timeout(const Duration(seconds: 12));
 -          if (got[0].statusCode != 200 || got[1].statusCode != 200) throw const HttpException('not there');
 -          final Uint8List signature;
--          try {
++      if (isPlugins) {
++        final res = await netClient
++            .get(
++              Uri.parse(kPluginReleaseApiUrl),
++              headers: {
++                'Accept': 'application/vnd.github+json',
++                'User-Agent': 'VyseTV-Plugins/$current',
++                'Cache-Control': 'no-cache',
++              },
++            )
++            .timeout(const Duration(seconds: 12));
++        if (res.statusCode == 404) {
++          info = null;
++          checkedAt = DateTime.now();
++          stage = UpdateStage.upToDate;
++          notifyListeners();
++          return null;
++        }
++        if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
++        final decoded = json.decode(utf8.decode(res.bodyBytes));
++        if (decoded is! Map<String, dynamic>) throw const FormatException('invalid release');
++        final found = parseGithubPluginRelease(decoded);
++        info = found;
++        checkedAt = DateTime.now();
++        final needsLocalAsset =
++            !byPhone && !Platform.isIOS && !(Platform.isLinux && _appImage == null);
++        final assetReady = !needsLocalAsset || file != null;
++        stage = (newer != null && assetReady) ? UpdateStage.available : UpdateStage.upToDate;
++      } else {
++        UpdateInfo? found;
++        Object? last;
++        final stamp = DateTime.now().millisecondsSinceEpoch ~/ 60000;
++        for (final url in manifestUrls) {
+           try {
 -            signature = base64.decode(got[1].body.replaceAll(RegExp(r'\s'), ''));
 -          } catch (_) {
 -            throw const _Untrusted();
--          }
++            final got = await Future.wait([
++              netClient.get(Uri.parse('$url?t=$stamp'), headers: const {'Cache-Control': 'no-cache'}),
++              netClient.get(Uri.parse('$url.sig?t=$stamp'), headers: const {'Cache-Control': 'no-cache'}),
++            ]).timeout(const Duration(seconds: 12));
++            if (got[0].statusCode != 200 || got[1].statusCode != 200) throw const HttpException('not there');
++            final Uint8List signature;
++            try {
++              signature = base64.decode(got[1].body.replaceAll(RegExp(r'\s'), ''));
++            } catch (_) {
++              throw const _Untrusted();
++            }
++            if (!updateSignatureIsValid(got[0].bodyBytes, signature)) throw const _Untrusted();
++            found = UpdateInfo.fromJson(json.decode(utf8.decode(got[0].bodyBytes)) as Map<String, dynamic>);
++            break;
++          } catch (e) {
++            if (e is _Untrusted || (e is FormatException && last is! _Untrusted) || last == null) last = e;
+           }
 -          if (!updateSignatureIsValid(got[0].bodyBytes, signature)) throw const _Untrusted();
 -          found = UpdateInfo.fromJson(json.decode(utf8.decode(got[0].bodyBytes)) as Map<String, dynamic>);
 -          break;
@@ -3903,43 +4051,36 @@ index 7b413a0..203717f 100644
 -          // what's remembered is the most telling failure: a file that failed the check, over
 -          // one that couldn't be read, over a place that didn't answer
 -          if (e is _Untrusted || (e is FormatException && last is! _Untrusted) || last == null) last = e;
--        }
-+      final res = await netClient
-+          .get(
-+            Uri.parse(kPluginReleaseApiUrl),
-+            headers: {
-+              'Accept': 'application/vnd.github+json',
-+              'User-Agent': 'VyseTV-Plugins/$current',
-+              'Cache-Control': 'no-cache',
-+            },
-+          )
-+          .timeout(const Duration(seconds: 12));
-+      if (res.statusCode == 404) {
-+        info = null;
+         }
++        if (found == null && manifestUrls.isEmpty) {
++          // Community build has no private manifest URL: check upstream VyseTV's pubspec.yaml directly.
++          final res = await netClient
++              .get(Uri.parse('$kOfficialVysePubspecUrl?t=$stamp'), headers: const {'Cache-Control': 'no-cache'})
++              .timeout(const Duration(seconds: 12));
++          if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
++          final upstreamVer = parseOfficialPubspecVersion(utf8.decode(res.bodyBytes));
++          if (upstreamVer == null) throw const FormatException('no upstream version');
++          found = UpdateInfo(
++            version: upstreamVer,
++            notes: 'A newer official VyseTV version ($upstreamVer) is available upstream on GitHub. Re-run the plugin patch script or wait for the next plugin release to keep all plugins.',
++            date: '',
++            files: const {},
++            page: kOfficialVyseRepoUrl,
++          );
++        }
++        if (found == null) throw last ?? const HttpException('not there');
++        info = found;
 +        checkedAt = DateTime.now();
-+        stage = UpdateStage.upToDate;
-+        notifyListeners();
-+        return null;
++        stage = newer != null ? UpdateStage.available : UpdateStage.upToDate;
        }
 -      if (found == null) throw last ?? const HttpException('not there');
-+      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
-+      final decoded = json.decode(utf8.decode(res.bodyBytes));
-+      if (decoded is! Map<String, dynamic>) throw const FormatException('invalid release');
-+      final found = parseGithubPluginRelease(decoded);
-       info = found;
-       checkedAt = DateTime.now();
+-      info = found;
+-      checkedAt = DateTime.now();
 -      stage = newer != null ? UpdateStage.available : UpdateStage.upToDate;
--    } on _Untrusted {
--      stage = UpdateStage.failed;
--      error = "The update information couldn't be verified, so it was ignored.";
-+      final needsLocalAsset =
-+          !byPhone && !Platform.isIOS && !(Platform.isLinux && _appImage == null);
-+      final assetReady = !needsLocalAsset || file != null;
-+      stage = (newer != null && assetReady) ? UpdateStage.available : UpdateStage.upToDate;
-     } on FormatException {
+     } on _Untrusted {
        stage = UpdateStage.failed;
-       error = "The update information couldn't be read.";
-@@ -296,7 +301,7 @@ class Updater extends ChangeNotifier {
+       error = "The update information couldn't be verified, so it was ignored.";
+@@ -296,18 +374,18 @@ class Updater extends ChangeNotifier {
        error = "Couldn't check for updates. Check your connection and try again.";
      }
      notifyListeners();
@@ -3948,7 +4089,20 @@ index 7b413a0..203717f 100644
    }
  
    /// "Not this one": the automatic check stops offering [version].
-@@ -367,7 +372,12 @@ class Updater extends ChangeNotifier {
+-  void skip(String version) => AppSettings.updateSkipped.set(version);
++  void skip(String version) => skippedSetting.set(version);
+ 
+   /// The update box has been up since VyseTV started (by itself, or from Settings). It comes up
+   /// by itself once per start at most: after "Later" it waits for the next start.
+   bool shownThisRun = false;
+ 
+   /// Whether the automatic check should bring [u] up by itself.
+-  bool shouldOffer(UpdateInfo u) => !shownThisRun && AppSettings.updateAuto.value && AppSettings.updateSkipped.value != u.version;
++  bool shouldOffer(UpdateInfo u) => !shownThisRun && AppSettings.updateAuto.value && skippedSetting.value != u.version;
+ 
+   // ── getting it ──
+ 
+@@ -367,7 +445,12 @@ class Updater extends ChangeNotifier {
    Future<File?> _download(UpdateInfo u, UpdateFile f) async {
      final dir = await _folder();
      final file = File('${dir.path}${Platform.pathSeparator}${_name(u, f.urls.first)}');
@@ -3962,7 +4116,7 @@ index 7b413a0..203717f 100644
      final part = File('${file.path}.part');
      Object? last;
      for (final url in f.urls) {
-@@ -413,7 +423,7 @@ class Updater extends ChangeNotifier {
+@@ -413,7 +496,7 @@ class Updater extends ChangeNotifier {
          stage = UpdateStage.verifying;
          progress = 1;
          notifyListeners();
@@ -3971,7 +4125,7 @@ index 7b413a0..203717f 100644
            await part.delete().catchError((Object _) => part);
            throw const _Failed("The download didn't match the release, so it wasn't used.");
          }
-@@ -451,16 +461,100 @@ class Updater extends ChangeNotifier {
+@@ -451,16 +534,100 @@ class Updater extends ChangeNotifier {
        notifyListeners();
        return;
      }
@@ -4078,17 +4232,6 @@ index 7b413a0..203717f 100644
    }
  
    /// The installer does the work: it shows its progress, closes VyseTV if it is still open,
-@@ -597,10 +691,6 @@ class _DigestSink implements Sink<crypto.Digest> {
-   void close() {}
- }
- 
--class _Untrusted implements Exception {
--  const _Untrusted();
--}
--
- class _Failed implements Exception {
-   const _Failed(this.message);
-   final String message;
 diff --git a/lib/dpad/gamepad_service.dart b/lib/dpad/gamepad_service.dart
 new file mode 100644
 index 0000000..7cf86eb
@@ -4474,7 +4617,7 @@ index 0000000..7cf86eb
 +  }
 +}
 diff --git a/lib/main.dart b/lib/main.dart
-index 32fc623..1e3cee2 100644
+index 32fc623..68651ce 100644
 --- a/lib/main.dart
 +++ b/lib/main.dart
 @@ -45,8 +45,11 @@ import 'core/nav.dart' show rootNavigatorKey;
@@ -4489,16 +4632,24 @@ index 32fc623..1e3cee2 100644
  import 'core/platform/apple_tv.dart';
  import 'core/platform/device_performance.dart';
  import 'core/platform/platform_detector.dart' show PlatformDetector, TvDetectionService;
-@@ -223,6 +226,8 @@ Future<void> main() async {
+@@ -223,6 +226,16 @@ Future<void> main() async {
    }
  
    runApp(const VyseApp());
 +  GamepadService.instance.attach();
-+  unawaited(PeerFriendsService.instance.initialize());
++  void syncPeerFriends() {
++    if (AppSettings.peerFriends.value) {
++      unawaited(PeerFriendsService.instance.initialize());
++    } else {
++      PeerFriendsService.instance.pause();
++    }
++  }
++  syncPeerFriends();
++  AppSettings.peerFriends.addListener(syncPeerFriends);
    // (an LG TV: the remote's Back key is asked for again once the first page is up)
    if (WebOS.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(WebosWindow.keepBackKey()));
    // (an Android TV: a renderer picked in Settings drew, so it stays picked)
-@@ -274,7 +279,16 @@ class VyseApp extends StatelessWidget {
+@@ -274,7 +287,16 @@ class VyseApp extends StatelessWidget {
                  return FrameTimingReadout(
                    child: InterfaceScale(
                      child: _TvTextSize(
@@ -5319,7 +5470,7 @@ index ff67fe5..07079ef 100644
    const _Chip({required this.label, required this.selected, required this.onTap, this.icon});
    final String label;
 diff --git a/lib/screens/party/party_page.dart b/lib/screens/party/party_page.dart
-index 6f2f818..9ae57ef 100644
+index 6f2f818..efa594f 100644
 --- a/lib/screens/party/party_page.dart
 +++ b/lib/screens/party/party_page.dart
 @@ -16,6 +16,7 @@ import '../profile/account_sheet.dart';
@@ -5330,10 +5481,11 @@ index 6f2f818..9ae57ef 100644
  import 'rooms_view.dart';
  import 'party_widgets.dart';
  
-@@ -148,31 +149,19 @@ class _Guest extends StatelessWidget {
+@@ -147,33 +148,56 @@ class _Guest extends StatelessWidget {
+   const _Guest({super.key});
  
    @override
-   Widget build(BuildContext context) => _Frame(
+-  Widget build(BuildContext context) => _Frame(
 -    maxWidth: 520,
 -    center: true,
 -    child: Column(
@@ -5357,24 +5509,61 @@ index 6f2f818..9ae57ef 100644
 -            PillButton(label: 'Create account', icon: Icons.person_add_alt_1_rounded, primary: true, onTap: () => showAccountSheet(context, register: true)),
 -            PillButton(label: 'Sign in', icon: Icons.login_rounded, onTap: () => showAccountSheet(context)),
 -          ],
--        ),
--      ],
-+    maxWidth: 1120,
-+    child: PeerFriendsHub(
-+      headerTrailing: Wrap(
-+        spacing: 8,
-+        runSpacing: 8,
-+        children: [
-+          PillButton(
-+            label: 'Official Party Sign in',
-+            icon: Icons.login_rounded,
-+            onTap: () => showAccountSheet(context),
++  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
++    valueListenable: AppSettings.peerFriends,
++    builder: (context, peerEnabled, _) {
++      if (!peerEnabled) {
++        return _Frame(
++          maxWidth: 520,
++          center: true,
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              const _Art(icon: Icons.celebration_rounded),
++              const SizedBox(height: 26),
++              const Text('Party', style: TextStyle(fontSize: 34, fontWeight: FontWeight.w900, letterSpacing: -1)),
++              const SizedBox(height: 10),
++              Text(
++                'Hang out with everyone on VyseTV. Profiles, friends, rooms, voice chat and watch parties, all in one place.',
++                textAlign: TextAlign.center,
++                style: TextStyle(fontSize: 15, height: 1.5, color: VyseColors.textDim),
++              ),
++              const SizedBox(height: 28),
++              Wrap(
++                spacing: 10,
++                runSpacing: 10,
++                alignment: WrapAlignment.center,
++                children: [
++                  PillButton(label: 'Create account', icon: Icons.person_add_alt_1_rounded, primary: true, onTap: () => showAccountSheet(context, register: true)),
++                  PillButton(label: 'Sign in', icon: Icons.login_rounded, onTap: () => showAccountSheet(context)),
++                ],
++              ),
++            ],
 +          ),
-+        ],
-+      ),
-     ),
++        );
++      }
++      return _Frame(
++        maxWidth: 1120,
++        child: PeerFriendsHub(
++          headerTrailing: Wrap(
++            spacing: 8,
++            runSpacing: 8,
++            children: [
++              PillButton(
++                label: 'Official Party Sign in',
++                icon: Icons.login_rounded,
++                onTap: () => showAccountSheet(context),
++              ),
++            ],
++          ),
+         ),
+-      ],
+-    ),
++      );
++    },
    );
  }
+ 
 diff --git a/lib/screens/party/peer_friends_view.dart b/lib/screens/party/peer_friends_view.dart
 new file mode 100644
 index 0000000..18ebed7
@@ -6358,10 +6547,10 @@ index 0000000..18ebed7
 +}
 diff --git a/lib/screens/party/watch_invite_overlay.dart b/lib/screens/party/watch_invite_overlay.dart
 new file mode 100644
-index 0000000..dcb67e7
+index 0000000..955d423
 --- /dev/null
 +++ b/lib/screens/party/watch_invite_overlay.dart
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,281 @@
 +import 'dart:async';
 +import 'dart:io';
 +
@@ -6373,6 +6562,7 @@ index 0000000..dcb67e7
 +import '../../core/theme.dart';
 +import '../../data/anime/anilist.dart' show AniList;
 +import '../../data/anime/anime_sources.dart' show AnimeTarget;
++import '../../data/app_settings.dart';
 +import '../../data/party/peer_friends.dart';
 +import '../../widgets/common.dart' show PillButton, showToast;
 +import '../../widgets/section_chrome.dart' show NetImage;
@@ -6400,6 +6590,7 @@ index 0000000..dcb67e7
 +    super.initState();
 +    _svc.incomingInvite.addListener(_onInviteChanged);
 +    _chatSub = _svc.chatNotifications.listen((n) {
++      if (!AppSettings.peerFriends.value) return;
 +      final ctx = rootNavigatorKey.currentContext;
 +      if (ctx == null || !ctx.mounted) return;
 +      showToast(
@@ -6418,6 +6609,7 @@ index 0000000..dcb67e7
 +  }
 +
 +  void _onInviteChanged() {
++    if (!AppSettings.peerFriends.value) return;
 +    final invite = _svc.incomingInvite.value;
 +    if (invite != null && invite.id != _lastFocusedInviteId) {
 +      _lastFocusedInviteId = invite.id;
@@ -8571,7 +8763,7 @@ index faf78b3..2e56e4e 100644
 +  );
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..719bc41 100644
+index 4111547..c6fce07 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
 @@ -30,6 +30,7 @@ import '../../data/anime/anime_sources.dart';
@@ -9907,7 +10099,7 @@ index 4111547..719bc41 100644
 +                    ),
 +                  ),
 +                // Live Watch Together sync banner (waiting to load / starting together / buffering).
-+                if (!widget.mini && !pz.Pip.active.value && _peerStatusBanner != null)
++                if (AppSettings.peerFriends.value && !widget.mini && !pz.Pip.active.value && _peerStatusBanner != null)
 +                  Positioned(
 +                    top: top + (phone ? 18 : 24),
 +                    left: 0,
@@ -9947,8 +10139,8 @@ index 4111547..719bc41 100644
 +                      ),
 +                    ),
 +                  ),
-+                // Right-edge hover Friends & Watch Together drawer.
-+                if (!widget.mini && !pz.Pip.active.value && !widget.embedded)
++                // Right-edge hover Friends & Watch Together drawer (only when Private Friends plugin is enabled).
++                if (AppSettings.peerFriends.value && !widget.mini && !pz.Pip.active.value && !widget.embedded)
 +                  Positioned(
 +                    top: 0,
 +                    bottom: 0,
@@ -10779,7 +10971,7 @@ index 0000000..d4b04bf
 +  }
 +}
 diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
-index 129c891..df99976 100644
+index 129c891..24d6b65 100644
 --- a/lib/screens/profile/profile_page.dart
 +++ b/lib/screens/profile/profile_page.dart
 @@ -1801,6 +1801,25 @@ class _PlaybackTab extends StatelessWidget {
@@ -10808,6 +11000,90 @@ index 129c891..df99976 100644
            _Row(title: 'Auto-enable subtitles', subtitle: 'Turn on captions in your language when a video starts', trailing: _Toggle(AppSettings.autoSubtitles)),
            ValueListenableBuilder(
              valueListenable: AppSettings.seekSeconds,
+@@ -2928,13 +2947,13 @@ class _AboutTab extends StatelessWidget {
+                 ),
+               ),
+               _Row(
+-                title: 'Updates',
++                title: 'VyseTV updates',
+                 subtitle: switch (up.stage) {
+                   UpdateStage.checking => 'Checking…',
+                   UpdateStage.failed => up.error ?? "Couldn't check for updates.",
+                   _ when newer != null => 'Version ${newer.version} is ready',
+-                  UpdateStage.upToDate => "You're on the newest version",
+-                  _ => 'Not checked yet',
++                  UpdateStage.upToDate => "You're on the newest VyseTV version",
++                  _ => 'Checks official VyseTV releases',
+                 },
+                 trailing: _SmallButton(
+                   label: newer != null ? 'Update' : 'Check now',
+@@ -2943,13 +2962,13 @@ class _AboutTab extends StatelessWidget {
+                   onTap: () async {
+                     if (up.busy) return;
+                     if (up.newer == null) await up.check();
+-                    if (up.newer != null && context.mounted) await showUpdateDialog(context);
++                    if (up.newer != null && context.mounted) await showUpdateDialog(context, updater: up);
+                   },
+                 ),
+               ),
+               _Row(
+                 title: 'Check automatically',
+-                subtitle: 'Looks for a new version when VyseTV starts, and tells you',
++                subtitle: 'Looks for VyseTV and plugin updates when the app starts, and tells you',
+                 trailing: _Toggle(AppSettings.updateAuto),
+               ),
+               const _Row(title: 'Movies, Music, Manga, Audiobooks and Live TV', subtitle: 'Everything you watch, read and listen to in one place.'),
+@@ -2957,6 +2976,50 @@ class _AboutTab extends StatelessWidget {
+           );
+         },
+       ),
++      ListenableBuilder(
++        listenable: Updater.plugins,
++        builder: (context, _) {
++          final up = Updater.plugins;
++          final newer = up.newer;
++          return _Section(
++            title: "David's Plugins (GitHub)",
++            children: [
++              _Row(
++                title: 'Plugin version',
++                trailing: Text(
++                  up.current.isEmpty ? '…' : up.current,
++                  style: TextStyle(fontWeight: FontWeight.w700, color: VyseColors.textDim),
++                ),
++              ),
++              _Row(
++                title: 'Plugin updates',
++                subtitle: switch (up.stage) {
++                  UpdateStage.checking => 'Checking 2wnontop/davids-vysetv-plugins…',
++                  UpdateStage.failed => up.error ?? "Couldn't check for plugin updates.",
++                  _ when newer != null => 'Plugin update ${newer.version} is ready',
++                  UpdateStage.upToDate => "You're on the newest plugin version",
++                  _ => 'Checks 2wnontop/davids-vysetv-plugins on GitHub',
++                },
++                trailing: _SmallButton(
++                  label: newer != null ? 'Update' : 'Check now',
++                  icon: newer != null ? Icons.system_update_alt_rounded : Icons.refresh_rounded,
++                  primary: newer != null,
++                  onTap: () async {
++                    if (up.busy) return;
++                    if (up.newer == null) await up.check();
++                    if (up.newer != null && context.mounted) await showUpdateDialog(context, updater: up);
++                  },
++                ),
++              ),
++              _Row(
++                title: 'Private Friends & Watch Together',
++                subtitle: 'Temporary community party chat & synced watching when not using official Party. Turn off to restore the original Party tab.',
++                trailing: _Toggle(AppSettings.peerFriends),
++              ),
++            ],
++          );
++        },
++      ),
+       _Section(
+         title: 'Community',
+         children: [
 diff --git a/lib/screens/search/search_page.dart b/lib/screens/search/search_page.dart
 index e78770e..e4c0a25 100644
 --- a/lib/screens/search/search_page.dart
@@ -11274,11 +11550,122 @@ index e78770e..e4c0a25 100644
  class _ChipSection extends StatelessWidget {
    const _ChipSection({required this.title, required this.icon, required this.children});
    final String title;
+diff --git a/lib/screens/shell/shell.dart b/lib/screens/shell/shell.dart
+index 034b273..c5bf907 100644
+--- a/lib/screens/shell/shell.dart
++++ b/lib/screens/shell/shell.dart
+@@ -150,19 +150,30 @@ class _AppShellState extends State<AppShell> {
+   /// Someone new asked to be friends (the first load only notes who's already waiting).
+   /// A newer version turned up (the check runs by itself after start-up): the update box comes
+   /// up once, when nothing else is over the app. Over a player or another box it waits.
+-  void _updateChanged() {
+-    final u = Updater.instance.newer;
+-    if (u == null || Updater.instance.stage != UpdateStage.available || _updateOffered || !Updater.instance.shouldOffer(u)) return;
+-    _updateOffered = true;
++  void _updateChanged() => _offerUpdateFor(Updater.instance);
++
++  void _pluginUpdateChanged() => _offerUpdateFor(Updater.plugins);
++
++  bool _pluginUpdateOffered = false;
++
++  void _offerUpdateFor(Updater up) {
++    final u = up.newer;
++    final alreadyOffered = up.isPlugins ? _pluginUpdateOffered : _updateOffered;
++    if (u == null || up.stage != UpdateStage.available || alreadyOffered || !up.shouldOffer(u)) return;
++    if (up.isPlugins) {
++      _pluginUpdateOffered = true;
++    } else {
++      _updateOffered = true;
++    }
+     void offer([int tries = 0]) {
+       // opened from Settings in the meantime, or no longer on offer: nothing to bring up
+-      if (!mounted || Updater.instance.shownThisRun || Updater.instance.newer == null || Updater.instance.busy) return;
++      if (!mounted || up.shownThisRun || up.newer == null || up.busy) return;
+       if (Navigator.of(context, rootNavigator: true).canPop()) {
+         // something is open on top (the player, a dialog): look again in a while
+         if (tries < 40) Timer(const Duration(minutes: 3), () => offer(tries + 1));
+         return;
+       }
+-      showUpdateDialog(context);
++      showUpdateDialog(context, updater: up);
+     }
+ 
+     WidgetsBinding.instance.addPostFrameCallback((_) => offer());
+@@ -297,6 +308,8 @@ class _AppShellState extends State<AppShell> {
+     FloatingLayer.onLeave = () => Dpad.enter(_navRegion);
+     Updater.instance.addListener(_updateChanged);
+     unawaited(Updater.instance.initialize());
++    Updater.plugins.addListener(_pluginUpdateChanged);
++    unawaited(Updater.plugins.initialize());
+     if (AppleTv.isTv) FocusManager.instance.addListener(_menuToSystem);
+     // a tapped notification: the conversation, or the room, in the Party tab (also when the
+     // navbar hides Party: it opens anyway, with nothing lit in the bar)
+@@ -375,6 +388,7 @@ class _AppShellState extends State<AppShell> {
+     NavLayout.changes.removeListener(_layoutChanged);
+     hideBottomBar.removeListener(_barAsked);
+     Updater.instance.removeListener(_updateChanged);
++    Updater.plugins.removeListener(_pluginUpdateChanged);
+     if (AppleTv.isTv) {
+       FocusManager.instance.removeListener(_menuToSystem);
+       AppleTv.setMenuToSystem(false);
 diff --git a/lib/widgets/dialogs/update_dialog.dart b/lib/widgets/dialogs/update_dialog.dart
-index 2d8641c..a51831b 100644
+index 2d8641c..a674eb7 100644
 --- a/lib/widgets/dialogs/update_dialog.dart
 +++ b/lib/widgets/dialogs/update_dialog.dart
-@@ -113,7 +113,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
+@@ -21,17 +21,18 @@ import 'torrent_file_dialog.dart' show bytesLabel;
+ /// and Down scroll the release notes when there is more of them than fits; Back is Later while
+ /// nothing is under way. Nothing behind it moves, and when it closes focus is where it was.
+ /// test/dpad/t4_journeys_update_test.dart holds it to all of that.
+-Future<void> showUpdateDialog(BuildContext context) async {
++Future<void> showUpdateDialog(BuildContext context, {Updater? updater}) async {
++  final target = updater ?? Updater.instance;
+   if (_open) return;
+   _open = true;
+-  Updater.instance.shownThisRun = true;
++  target.shownThisRun = true;
+   try {
+     await showDialog<void>(
+       context: context,
+       useRootNavigator: true,
+       barrierDismissible: false,
+       barrierColor: Colors.black.withValues(alpha: .6),
+-      builder: (_) => const _UpdateDialog(),
++      builder: (_) => _UpdateDialog(updater: target),
+     );
+   } finally {
+     _open = false;
+@@ -41,7 +42,8 @@ Future<void> showUpdateDialog(BuildContext context) async {
+ bool _open = false;
+ 
+ class _UpdateDialog extends StatefulWidget {
+-  const _UpdateDialog();
++  const _UpdateDialog({required this.updater});
++  final Updater updater;
+ 
+   @override
+   State<_UpdateDialog> createState() => _UpdateDialogState();
+@@ -76,9 +78,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
+     final size = MediaQuery.sizeOf(context);
+     final tv = PlatformDetector.isTV();
+     return ListenableBuilder(
+-      listenable: Updater.instance,
++      listenable: widget.updater,
+       builder: (context, _) {
+-        final up = Updater.instance;
++        final up = widget.updater;
+         final u = up.info;
+         final stage = up.stage;
+         void close() => Navigator.of(context, rootNavigator: true).pop();
+@@ -88,7 +90,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
+         final List<Widget> actions;
+         switch (stage) {
+           case UpdateStage.downloading || UpdateStage.verifying:
+-            title = stage == UpdateStage.verifying ? 'Checking the download' : 'Downloading VyseTV ${u?.version ?? ''}';
++            title = stage == UpdateStage.verifying ? 'Checking the download' : 'Downloading ${up.label} ${u?.version ?? ''}';
+             final total = up.file?.size ?? 0;
+             body = [
+               ClipRRect(
+@@ -113,7 +115,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
              ];
              actions = [if (stage == UpdateStage.downloading) TextButton(key: const ValueKey('cancel'), onPressed: up.cancel, child: const Text('Cancel'))];
            case UpdateStage.installing:
@@ -11287,7 +11674,16 @@ index 2d8641c..a51831b 100644
              body = [
                Row(
                  children: [
-@@ -204,7 +204,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
+@@ -147,7 +149,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
+               if (up.newer != null) _primary('Try again', up.update),
+             ];
+           case UpdateStage.available when u != null:
+-            title = 'VyseTV ${u.version} is ready';
++            title = '${up.label} ${u.version} is ready';
+             body = [
+               Text(
+                 ['You have ${up.current}', if (u.date.isNotEmpty) 'released ${u.date}', if ((up.file?.size ?? 0) > 0) bytesLabel(up.file!.size)].join('  ·  '),
+@@ -204,13 +206,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                  child: const Text('Skip this version'),
                ),
                TextButton(key: const ValueKey('later'), onPressed: close, child: const Text('Later')),
@@ -11296,6 +11692,13 @@ index 2d8641c..a51831b 100644
              ];
            default:
              title = up.stage == UpdateStage.checking ? 'Checking for updates' : "You're up to date";
+             body = [
+               Text(
+-                up.stage == UpdateStage.checking ? 'One moment.' : 'VyseTV ${up.current} is the newest version.',
++                up.stage == UpdateStage.checking ? 'One moment.' : '${up.label} ${up.current} is the newest version.',
+                 style: TextStyle(color: VyseColors.textDim, height: 1.5),
+               ),
+             ];
 diff --git a/linux/runner/my_application.cc b/linux/runner/my_application.cc
 index 744d652..112ff58 100644
 --- a/linux/runner/my_application.cc
@@ -11834,10 +12237,10 @@ index 030d12d..fa053d8 100644
      let controller = MpvPipController()
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..5b72d40
+index 0000000..0a99c08
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,2007 @@
+@@ -0,0 +1,2024 @@
 +import 'dart:ui' show PointerDeviceKind;
 +
 +import 'package:flutter/material.dart';
@@ -13680,8 +14083,14 @@ index 0000000..5b72d40
 +    test('parses GitHub plugin release assets, digests, dates, and rejects untrusted/draft entries', () {
 +      expect(normalizeReleaseTag('v2.9.0'), '2.9.0');
 +      expect(normalizeReleaseTag('2.8.1'), '2.8.1');
++      expect(parseOfficialPubspecVersion('name: vyse_tv\nversion: 1.0.8+9\n'), '1.0.8');
++      expect(parseOfficialPubspecVersion('name: vyse_tv\n'), isNull);
 +      expect(compareVersions('2.9.0', '2.8.0'), greaterThan(0));
 +      expect(compareVersions('2.8.0', '2.8.0'), 0);
++      expect(Updater.instance.isPlugins, isFalse);
++      expect(Updater.plugins.isPlugins, isTrue);
++      expect(Updater.instance.label, 'VyseTV');
++      expect(Updater.plugins.label, "David's Plugins");
 +
 +      expect(pluginPlatformKeyForAsset('VyseTV-plugins-macos.dmg'), 'macos');
 +      expect(pluginPlatformKeyForAsset('VyseTV-plugins-windows-x64.zip'), 'windows-x64');
@@ -13743,7 +14152,7 @@ index 0000000..5b72d40
 +    });
 +
 +    testWidgets('showUpdateDialog displays quick plugin update popup with Update now, Later, and Skip', (tester) async {
-+      final up = Updater.instance;
++      final up = Updater.plugins;
 +      final prevCurrent = up.current;
 +      final prevInfo = up.info;
 +      final prevStage = up.stage;
@@ -13755,9 +14164,9 @@ index 0000000..5b72d40
 +        up.shownThisRun = prevShown;
 +      });
 +
-+      up.current = '2.8.0';
++      up.current = '2.9.0';
 +      up.info = const UpdateInfo(
-+        version: '2.9.0',
++        version: '2.10.0',
 +        notes: 'Faster updates and hover-only Friends drawer.',
 +        date: '2026-12-03',
 +        files: {},
@@ -13772,7 +14181,7 @@ index 0000000..5b72d40
 +          home: Builder(
 +            builder: (context) => Scaffold(
 +              body: ElevatedButton(
-+                onPressed: () => showUpdateDialog(context),
++                onPressed: () => showUpdateDialog(context, updater: up),
 +                child: const Text('Open'),
 +              ),
 +            ),
@@ -13783,7 +14192,7 @@ index 0000000..5b72d40
 +      await tester.tap(find.text('Open'));
 +      await tester.pumpAndSettle();
 +
-+      expect(find.text('VyseTV 2.9.0 is ready'), findsOneWidget);
++      expect(find.text("David's Plugins 2.10.0 is ready"), findsOneWidget);
 +      expect(find.text('Faster updates and hover-only Friends drawer.'), findsOneWidget);
 +      expect(find.text('Update now'), findsOneWidget);
 +      expect(find.text('Later'), findsOneWidget);
@@ -13791,7 +14200,18 @@ index 0000000..5b72d40
 +
 +      await tester.tap(find.text('Later'));
 +      await tester.pumpAndSettle();
-+      expect(find.text('VyseTV 2.9.0 is ready'), findsNothing);
++      expect(find.text("David's Plugins 2.10.0 is ready"), findsNothing);
++    });
++
++    test('AppSettings.peerFriends toggles cleanly and defaults to true', () async {
++      AppSettings.peerFriends.value = AppSettings.peerFriends.fallback;
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++      expect(AppSettings.peerFriends.value, isTrue);
++
++      AppSettings.peerFriends.set(false);
++      expect(AppSettings.peerFriends.value, isFalse);
++      AppSettings.peerFriends.set(true);
 +    });
 +  });
 +}
