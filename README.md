@@ -2,7 +2,7 @@
 
 # David's VyseTV Plugins
 
-A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX/VyseTV): saved player defaults, one-tap PiP toggle, adjustable Auto next countdown, Netflix-style Content Warning overlay, full Xbox/PlayStation Game Controller support, Previous Episode controls, full anime episode lists, OR / AND / NOT genre search filters, and a Complete Franchise section on movie pages.
+A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX/VyseTV): saved player defaults, one-tap PiP toggle, adjustable Auto next countdown, Netflix-style Content Warning overlay, full Xbox/PlayStation Game Controller support, Private E2E-Encrypted Friends & Watch Together, Previous Episode controls, full anime episode lists, OR / AND / NOT genre search filters, and a Complete Franchise section on movie pages.
 
 [![Release](https://img.shields.io/github/v/release/2wnontop/davids-vysetv-plugins?label=download&color=ffa53a)](https://github.com/2wnontop/davids-vysetv-plugins/releases/latest)
 [![Platforms](https://img.shields.io/badge/platforms-Mac%20%7C%20Windows%20%7C%20Android%20%7C%20iOS%20%7C%20Linux-2a2d3d)](#direct-downloads)
@@ -17,7 +17,7 @@ A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX
 >
 > The VyseTV devs are totally welcome to use any of this code as a head start to bring these into the official app faster, or even build a Vencord-style plugins page inside VyseTV where people can toggle community features on and off without separate installs.
 >
-> Because this is a community build, VyseTV account login/sync and Watch Party won't connect (VyseTV keeps its account server private). Everything else works normally without signing in.
+> Because this is a community build, official VyseTV account sync won't connect (VyseTV keeps its account server private), **but Private Friends, End-to-End Encrypted Chat, and Watch Together work right out of the box in the Party tab with zero account needed.** Everything else works normally without signing in.
 
 ## Previews
 
@@ -71,6 +71,12 @@ A bundle of quality-of-life features for [VyseTV](https://github.com/ayman700-UX
   - **LB / RB** (**L1 / R1**): Previous / Next Episode
   - **LT / RT** (**L2 / R2**): Seek Backward / Forward
   - Automatically releases all held inputs when you alt-tab, minimize, or disconnect the controller so nothing ever gets stuck. Toggleable in **Settings -> Playback**.
+- **Private Friends, E2E Encrypted Live Chat & Watch Together**:
+  - **Zero-account Private Friends in Party**: copy your `VYSE-F1-...` Friend Code (or share via QR code), paste a friend's code to send an encrypted friend request, and accept right inside the **Party** tab.
+  - **End-to-End Encrypted Persistent Chat**: every message is encrypted on-device with **ECDH P-256 + HKDF-SHA256 + AES-256-GCM** (random 12-byte nonces + 128-bit auth tags + verifiable safety code). Includes live typing indicators, read receipts, offline catch-up, and local history so you can always come back to old messages.
+  - **Right-Edge Hover Friends Drawer in the Video Player**: hover over the middle of the right edge while watching any movie, show, or anime and a sleek Friends panel expands outward showing your live timestamp (e.g. `12:34`), quick encrypted chat, and a one-click **`Ask`** button next to each friend.
+  - **Instant Focus & Ready-Barrier Sync**: when you press **Ask**, your friend's VyseTV app comes straight to the front above other windows asking *"`David asks to watch <Title> starting at 12:34` (Yes / No)"*. When they press **Yes**, both players load and wait on a ready barrier so both videos start at the exact same moment.
+  - **Full Bidirectional Watch Sync**: either person can play, pause, seek, skip intro/recap/credits, change playback speed, or switch episodes (Next / Previous / Episodes drawer), with automatic buffering wait-and-resume and background drift correction.
 
 ### Previous Episodes & Full Anime Episode List (`patches/previous-episodes.patch`)
 - **Previous Episode button (`|<`)**: sits right next to Next Episode on Mac, Windows, Linux, iPhone/iPad, Android, and TV remotes. Works across seasons too (going back from Season 2 Episode 1 jumps to the last episode of Season 1).
@@ -126,15 +132,16 @@ Your watch history, settings, and addons are safe. *(On Android, you may need to
 
 ## For VyseTV Developers
 
-Everything is cleanly based on VyseTV `1.0.6` (`82af0fb`) so you can review or cherry-pick any feature directly without digging around:
+Everything is cleanly based on VyseTV `1.0.7` (`655cf26`) so you can review or cherry-pick any feature directly without digging around:
 
-- **Full side-by-side diff on GitHub:** [Compare against VyseTV `1.0.6`](https://github.com/ayman700-UX/VyseTV/compare/82af0fb...2wnontop:VyseTV:main) (or browse commits at [2wnontop/VyseTV](https://github.com/2wnontop/VyseTV/commits/main))
+- **Full side-by-side diff on GitHub:** [Compare against VyseTV `1.0.7`](https://github.com/ayman700-UX/VyseTV/compare/655cf26...2wnontop:VyseTV:main) (or browse commits at [2wnontop/VyseTV](https://github.com/2wnontop/VyseTV/commits/main))
 - **Modular patches:** [`patches/defaults.patch`](patches/defaults.patch) and [`patches/previous-episodes.patch`](patches/previous-episodes.patch) both apply cleanly in either order with plain `git apply` (zero conflicts)
 
 ### Feature to Files Map
 
 | Feature | Files touched |
 | --- | --- |
+| **Private Friends, E2E Encrypted Chat & Watch Together** | [`peer_crypto.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/party/peer_crypto.dart), [`peer_friends.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/party/peer_friends.dart), [`peer_friends_view.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/party/peer_friends_view.dart), [`watch_invite_overlay.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/party/watch_invite_overlay.dart), [`friends_edge_drawer.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/friends_edge_drawer.dart), [`party_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/party/party_page.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart), [`main.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/main.dart) |
 | **Game Controller support (Xbox / PS4 / PS5 / HID)** | [`gamepad_service.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/dpad/gamepad_service.dart), [`main.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/main.dart), [`MainFlutterWindow.swift`](https://github.com/2wnontop/VyseTV/blob/main/macos/Runner/MainFlutterWindow.swift), [`AppDelegate.swift`](https://github.com/2wnontop/VyseTV/blob/main/ios/Runner/AppDelegate.swift), [`flutter_window.cpp`](https://github.com/2wnontop/VyseTV/blob/main/windows/runner/flutter_window.cpp), [`my_application.cc`](https://github.com/2wnontop/VyseTV/blob/main/linux/runner/my_application.cc), [`MainActivity.kt`](https://github.com/2wnontop/VyseTV/blob/main/android/app/src/main/kotlin/com/vyse/vyse_tv/MainActivity.kt) |
 | **Netflix-style Content Warning overlay** | [`content_warning.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/catalog/content_warning.dart), [`content_warning_overlay.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/content_warning_overlay.dart), [`tmdb.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/catalog/tmdb.dart), [`app_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/app_settings.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart), [`player_menus.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_menus.dart), [`profile_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/profile/profile_page.dart), [`phone_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/phone_edit/phone_settings.dart) |
 | **Complete Franchise section (Movies)** | [`franchise.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/catalog/franchise.dart), [`tmdb.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/catalog/tmdb.dart), [`details_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/details/details_page.dart) |
@@ -144,7 +151,7 @@ Everything is cleanly based on VyseTV `1.0.6` (`82af0fb`) so you can review or c
 | **One-tap PiP toggle + macOS return overlay** | [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart) |
 | **Player Defaults tab (Server, Audio, Subtitles, Sound, Auto PiP)** | [`app_settings.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/data/app_settings.dart), [`player_menus.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_menus.dart), [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart), [`player_episodes.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_episodes.dart), [`details_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/details/details_page.dart), [`anime_details_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/details/anime_details_page.dart) |
 | **Previous Episode (`\|<`, `P` key, cross-season) & full anime list** | [`player_chrome.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_chrome.dart), [`player_episodes.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_episodes.dart), [`player_page.dart`](https://github.com/2wnontop/VyseTV/blob/main/lib/screens/player/player_page.dart) *(standalone in `patches/previous-episodes.patch`)* |
-| **Unit tests (55 tests)** | [`defaults_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/defaults_test.dart), [`previous_episodes_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/previous_episodes_test.dart) |
+| **Unit tests (58 tests)** | [`defaults_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/defaults_test.dart), [`previous_episodes_test.dart`](https://github.com/2wnontop/VyseTV/blob/main/test/previous_episodes_test.dart) |
 
 ### Test locally against VyseTV `main`
 

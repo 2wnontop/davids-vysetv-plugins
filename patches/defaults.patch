@@ -1929,6 +1929,1713 @@ index dfbef64..02ec6ff 100644
      );
    }
  }
+diff --git a/lib/data/party/peer_crypto.dart b/lib/data/party/peer_crypto.dart
+new file mode 100644
+index 0000000..d7226a2
+--- /dev/null
++++ b/lib/data/party/peer_crypto.dart
+@@ -0,0 +1,223 @@
++import 'dart:convert';
++import 'dart:math';
++import 'dart:typed_data';
++
++import 'package:crypto/crypto.dart' as crypto;
++import 'package:pointycastle/export.dart';
++
++/// Real end-to-end encryption primitives for Private Friends & Watch Together:
++/// ECDH P-256 (`secp256r1`) key agreement + HKDF-SHA256 + AES-256-GCM authenticated encryption.
++class PeerKeyPair {
++  const PeerKeyPair({required this.privateKey, required this.publicKey});
++
++  /// 32-byte big-endian P-256 private scalar.
++  final Uint8List privateKey;
++
++  /// 33-byte SEC1 compressed P-256 public point.
++  final Uint8List publicKey;
++
++  String get publicKeyB64 => base64UrlEncode(publicKey).replaceAll('=', '');
++  String get privateKeyB64 => base64UrlEncode(privateKey).replaceAll('=', '');
++
++  /// Stable short peer ID derived from the public key.
++  String get peerId => PeerCrypto.peerIdFromPublicKey(publicKey);
++
++  /// Personal inbox topic for receiving encrypted friend requests.
++  String get inboxTopic => PeerCrypto.inboxTopicForPublicKey(publicKey);
++
++  static PeerKeyPair? fromBase64(String? privB64, String? pubB64) {
++    if (privB64 == null || pubB64 == null || privB64.isEmpty || pubB64.isEmpty) return null;
++    try {
++      final priv = PeerCrypto.decodeBase64Url(privB64);
++      final pub = PeerCrypto.decodeBase64Url(pubB64);
++      if (priv.length != 32 || pub.length != 33) return null;
++      // Validate curve point
++      if (PeerCrypto._decodePoint(pub) == null) return null;
++      return PeerKeyPair(privateKey: priv, publicKey: pub);
++    } catch (_) {
++      return null;
++    }
++  }
++}
++
++class ParsedFriendCode {
++  const ParsedFriendCode({required this.name, required this.publicKey});
++
++  final String name;
++  final Uint8List publicKey;
++
++  String get peerId => PeerCrypto.peerIdFromPublicKey(publicKey);
++  String get publicKeyB64 => base64UrlEncode(publicKey).replaceAll('=', '');
++  String get inboxTopic => PeerCrypto.inboxTopicForPublicKey(publicKey);
++}
++
++class PeerCrypto {
++  static final _domain = ECCurve_secp256r1();
++  static final _random = Random.secure();
++
++  static const _codePrefix = 'VYSE-F1-';
++
++  static Uint8List decodeBase64Url(String raw) {
++    final normalized = base64Url.normalize(raw.trim());
++    return Uint8List.fromList(base64Url.decode(normalized));
++  }
++
++  static String encodeBase64Url(List<int> bytes) => base64UrlEncode(bytes).replaceAll('=', '');
++
++  static Uint8List randomBytes(int length) {
++    final out = Uint8List(length);
++    for (var i = 0; i < length; i++) {
++      out[i] = _random.nextInt(256);
++    }
++    return out;
++  }
++
++  static BigInt _bytesToBigInt(Uint8List bytes) {
++    var result = BigInt.zero;
++    for (final b in bytes) {
++      result = (result << 8) | BigInt.from(b);
++    }
++    return result;
++  }
++
++  static Uint8List _bigIntToBytes(BigInt value, int length) {
++    final out = Uint8List(length);
++    var v = value;
++    for (var i = length - 1; i >= 0; i--) {
++      out[i] = (v & BigInt.from(0xff)).toInt();
++      v = v >> 8;
++    }
++    return out;
++  }
++
++  static ECPoint? _decodePoint(Uint8List encoded) {
++    try {
++      final point = _domain.curve.decodePoint(encoded);
++      if (point == null || point.isInfinity) return null;
++      return point;
++    } catch (_) {
++      return null;
++    }
++  }
++
++  /// Generates a fresh P-256 ECDH keypair using a CSPRNG.
++  static PeerKeyPair generateKeyPair() {
++    final nMinusOne = _domain.n - BigInt.one;
++    final raw = _bytesToBigInt(randomBytes(32));
++    final d = (raw % nMinusOne) + BigInt.one;
++    final q = (_domain.G * d)!;
++    final privBytes = _bigIntToBytes(d, 32);
++    final pubBytes = Uint8List.fromList(q.getEncoded(true));
++    return PeerKeyPair(privateKey: privBytes, publicKey: pubBytes);
++  }
++
++  /// Derives a 32-byte shared secret via ECDH P-256 (`d_self * Q_peer`).
++  static Uint8List sharedSecret(Uint8List myPrivateKey, Uint8List peerPublicKey) {
++    final d = _bytesToBigInt(myPrivateKey);
++    final q = _decodePoint(peerPublicKey);
++    if (q == null) throw ArgumentError('Invalid peer public key');
++    final shared = q * d;
++    if (shared == null || shared.isInfinity || shared.x == null) {
++      throw StateError('Invalid ECDH shared point');
++    }
++    return _bigIntToBytes(shared.x!.toBigInteger()!, 32);
++  }
++
++  static Uint8List _hkdfSha256(Uint8List ikm, String info, {String salt = 'vysetv-peer-v1'}) {
++    final prk = crypto.Hmac(crypto.sha256, utf8.encode(salt)).convert(ikm).bytes;
++    final okm = crypto.Hmac(crypto.sha256, prk).convert([...utf8.encode(info), 1]).bytes;
++    return Uint8List.fromList(okm);
++  }
++
++  /// Derives the 32-byte AES-256-GCM symmetric key shared between two friends.
++  static Uint8List deriveSharedAesKey(Uint8List myPrivateKey, Uint8List peerPublicKey) {
++    final secret = sharedSecret(myPrivateKey, peerPublicKey);
++    return _hkdfSha256(secret, 'vyse-friend-aes256gcm-v1');
++  }
++
++  /// Derives a 128-bit opaque relay topic known only to the two friends.
++  static String derivePairTopic(Uint8List myPrivateKey, Uint8List peerPublicKey) {
++    final secret = sharedSecret(myPrivateKey, peerPublicKey);
++    final digest = _hkdfSha256(secret, 'vyse-friend-topic-v1');
++    final hex = [for (final b in digest.take(16)) b.toRadixString(16).padLeft(2, '0')].join();
++    return 'vyse_p_$hex';
++  }
++
++  /// Stable 16-char peer ID derived from a compressed public key.
++  static String peerIdFromPublicKey(Uint8List publicKey) {
++    final h = crypto.sha256.convert(publicKey).toString();
++    return h.substring(0, 16);
++  }
++
++  /// Personal inbox topic for receiving encrypted friend requests.
++  static String inboxTopicForPublicKey(Uint8List publicKey) {
++    final h = crypto.sha256.convert([...utf8.encode('vyse-inbox-v1:'), ...publicKey]).toString();
++    return 'vyse_in_${h.substring(0, 24)}';
++  }
++
++  /// Short symmetric safety code (identical on both friends' devices) for optional verification.
++  static String safetyCode(Uint8List pubA, Uint8List pubB) {
++    final aHex = encodeBase64Url(pubA);
++    final bHex = encodeBase64Url(pubB);
++    final ordered = aHex.compareTo(bHex) <= 0 ? [...pubA, ...pubB] : [...pubB, ...pubA];
++    final h = crypto.sha256.convert(ordered).toString().toUpperCase();
++    return '${h.substring(0, 4)}-${h.substring(4, 8)}';
++  }
++
++  /// Encrypts UTF-8 JSON with AES-256-GCM (fresh 12-byte nonce + 128-bit auth tag).
++  /// Wire format: `base64url(nonce[12] || ciphertext || tag[16])`.
++  static String encryptJson(Map<String, dynamic> payload, Uint8List aesKey) {
++    final nonce = randomBytes(12);
++    final plaintext = Uint8List.fromList(utf8.encode(jsonEncode(payload)));
++    final cipher = GCMBlockCipher(AESEngine())
++      ..init(true, AEADParameters(KeyParameter(aesKey), 128, nonce, Uint8List(0)));
++    final sealed = cipher.process(plaintext);
++    final out = Uint8List(12 + sealed.length)
++      ..setRange(0, 12, nonce)
++      ..setRange(12, 12 + sealed.length, sealed);
++    return encodeBase64Url(out);
++  }
++
++  /// Decrypts and authenticates an AES-256-GCM payload; returns `null` if tampered or wrong key.
++  static Map<String, dynamic>? decryptJson(String encoded, Uint8List aesKey) {
++    try {
++      final raw = decodeBase64Url(encoded);
++      if (raw.length < 12 + 16) return null;
++      final nonce = raw.sublist(0, 12);
++      final sealed = raw.sublist(12);
++      final cipher = GCMBlockCipher(AESEngine())
++        ..init(false, AEADParameters(KeyParameter(aesKey), 128, nonce, Uint8List(0)));
++      final plain = cipher.process(sealed);
++      final decoded = jsonDecode(utf8.decode(plain));
++      return decoded is Map<String, dynamic> ? decoded : null;
++    } catch (_) {
++      return null;
++    }
++  }
++
++  /// Encodes a shareable Friend Code containing display name + compressed P-256 public key.
++  static String encodeFriendCode({required String name, required Uint8List publicKey}) {
++    final cleanName = name.trim().isEmpty ? 'VyseTV User' : name.trim();
++    final json = jsonEncode({'n': cleanName, 'k': encodeBase64Url(publicKey)});
++    return '$_codePrefix${encodeBase64Url(utf8.encode(json))}';
++  }
++
++  /// Decodes and validates a `VYSE-F1-...` Friend Code.
++  static ParsedFriendCode? parseFriendCode(String raw) {
++    final trimmed = raw.trim();
++    if (!trimmed.startsWith(_codePrefix)) return null;
++    try {
++      final body = trimmed.substring(_codePrefix.length);
++      final decoded = jsonDecode(utf8.decode(decodeBase64Url(body)));
++      if (decoded is! Map) return null;
++      final name = (decoded['n'] as String?)?.trim() ?? '';
++      final keyB64 = (decoded['k'] as String?)?.trim() ?? '';
++      if (name.isEmpty || keyB64.isEmpty) return null;
++      final pub = decodeBase64Url(keyB64);
++      if (pub.length != 33 || _decodePoint(pub) == null) return null;
++      return ParsedFriendCode(name: name, publicKey: pub);
++    } catch (_) {
++      return null;
++    }
++  }
++}
+diff --git a/lib/data/party/peer_friends.dart b/lib/data/party/peer_friends.dart
+new file mode 100644
+index 0000000..c0dfcc0
+--- /dev/null
++++ b/lib/data/party/peer_friends.dart
+@@ -0,0 +1,1472 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/foundation.dart';
++import 'package:http/http.dart' as http;
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:uuid/uuid.dart';
++import 'package:web_socket_channel/web_socket_channel.dart';
++
++import '../app_settings.dart';
++import '../catalog/tmdb.dart' show Media;
++import 'peer_crypto.dart';
++
++const _uuid = Uuid();
++
++enum PeerFriendStatus { accepted, incoming, outgoing }
++
++class PeerFriend {
++  const PeerFriend({
++    required this.peerId,
++    required this.name,
++    required this.publicKeyB64,
++    required this.status,
++    required this.addedAtMs,
++    this.lastSeenMs = 0,
++    this.watchingTitle,
++    this.unread = 0,
++  });
++
++  final String peerId;
++  final String name;
++  final String publicKeyB64;
++  final PeerFriendStatus status;
++  final int addedAtMs;
++  final int lastSeenMs;
++  final String? watchingTitle;
++  final int unread;
++
++  Uint8List get publicKey => PeerCrypto.decodeBase64Url(publicKeyB64);
++
++  bool get isOnline =>
++      status == PeerFriendStatus.accepted &&
++      lastSeenMs > 0 &&
++      DateTime.now().millisecondsSinceEpoch - lastSeenMs < 75000;
++
++  PeerFriend copyWith({
++    String? name,
++    PeerFriendStatus? status,
++    int? lastSeenMs,
++    String? watchingTitle,
++    bool clearWatching = false,
++    int? unread,
++  }) =>
++      PeerFriend(
++        peerId: peerId,
++        name: name ?? this.name,
++        publicKeyB64: publicKeyB64,
++        status: status ?? this.status,
++        addedAtMs: addedAtMs,
++        lastSeenMs: lastSeenMs ?? this.lastSeenMs,
++        watchingTitle: clearWatching ? null : (watchingTitle ?? this.watchingTitle),
++        unread: unread ?? this.unread,
++      );
++
++  Map<String, dynamic> toJson() => {
++        'peerId': peerId,
++        'name': name,
++        'publicKeyB64': publicKeyB64,
++        'status': status.name,
++        'addedAtMs': addedAtMs,
++        'unread': unread,
++      };
++
++  static PeerFriend? fromJson(Map<String, dynamic> j) {
++    try {
++      final statusName = (j['status'] as String?) ?? 'accepted';
++      final status = PeerFriendStatus.values.firstWhere(
++        (s) => s.name == statusName,
++        orElse: () => PeerFriendStatus.accepted,
++      );
++      final pk = (j['publicKeyB64'] as String?) ?? '';
++      if (pk.isEmpty) return null;
++      return PeerFriend(
++        peerId: (j['peerId'] as String?) ?? PeerCrypto.peerIdFromPublicKey(PeerCrypto.decodeBase64Url(pk)),
++        name: (j['name'] as String?) ?? 'Friend',
++        publicKeyB64: pk,
++        status: status,
++        addedAtMs: (j['addedAtMs'] as num?)?.toInt() ?? 0,
++        unread: (j['unread'] as num?)?.toInt() ?? 0,
++      );
++    } catch (_) {
++      return null;
++    }
++  }
++}
++
++class PeerChatMessage {
++  const PeerChatMessage({
++    required this.id,
++    required this.friendId,
++    required this.fromPeerId,
++    required this.text,
++    required this.timestampMs,
++    this.read = false,
++    this.inviteTitle,
++    this.invitePositionSec,
++  });
++
++  final String id;
++  final String friendId;
++  final String fromPeerId;
++  final String text;
++  final int timestampMs;
++  final bool read;
++  final String? inviteTitle;
++  final double? invitePositionSec;
++
++  PeerChatMessage copyWith({bool? read}) => PeerChatMessage(
++        id: id,
++        friendId: friendId,
++        fromPeerId: fromPeerId,
++        text: text,
++        timestampMs: timestampMs,
++        read: read ?? this.read,
++        inviteTitle: inviteTitle,
++        invitePositionSec: invitePositionSec,
++      );
++
++  Map<String, dynamic> toJson() => {
++        'id': id,
++        'friendId': friendId,
++        'fromPeerId': fromPeerId,
++        'text': text,
++        'timestampMs': timestampMs,
++        'read': read,
++        if (inviteTitle != null) 'inviteTitle': inviteTitle,
++        if (invitePositionSec != null) 'invitePositionSec': invitePositionSec,
++      };
++
++  static PeerChatMessage? fromJson(Map<String, dynamic> j) {
++    try {
++      return PeerChatMessage(
++        id: j['id'] as String,
++        friendId: j['friendId'] as String,
++        fromPeerId: j['fromPeerId'] as String,
++        text: (j['text'] ?? '') as String,
++        timestampMs: (j['timestampMs'] as num).toInt(),
++        read: j['read'] == true,
++        inviteTitle: j['inviteTitle'] as String?,
++        invitePositionSec: (j['invitePositionSec'] as num?)?.toDouble(),
++      );
++    } catch (_) {
++      return null;
++    }
++  }
++}
++
++class PeerWatchInvite {
++  const PeerWatchInvite({
++    required this.id,
++    required this.sessionId,
++    required this.fromPeerId,
++    required this.fromName,
++    required this.media,
++    this.season,
++    this.episode,
++    this.episodeName,
++    required this.positionSeconds,
++    required this.receivedAtMs,
++  });
++
++  final String id;
++  final String sessionId;
++  final String fromPeerId;
++  final String fromName;
++  final Media media;
++  final int? season;
++  final int? episode;
++  final String? episodeName;
++  final double positionSeconds;
++  final int receivedAtMs;
++
++  String get formattedPosition {
++    final total = positionSeconds.round().clamp(0, 86400);
++    final h = total ~/ 3600;
++    final m = (total % 3600) ~/ 60;
++    final s = total % 60;
++    final mm = m.toString().padLeft(2, '0');
++    final ss = s.toString().padLeft(2, '0');
++    return h > 0 ? '$h:$mm:$ss' : '$m:$ss';
++  }
++
++  String get displayTitle {
++    if (episode == null) return media.title;
++    final code = (season == null || season == 0)
++        ? 'E$episode'
++        : 'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
++    return '${media.title} · $code';
++  }
++}
++
++enum PeerSyncPhase { inviting, waitingForFriend, waitingForGo, synced }
++
++class PeerWatchSession {
++  const PeerWatchSession({
++    required this.sessionId,
++    required this.friendId,
++    required this.friendName,
++    required this.isInitiator,
++    required this.media,
++    this.season,
++    this.episode,
++    this.episodeName,
++    required this.targetPositionSec,
++    required this.phase,
++    this.friendBuffering = false,
++  });
++
++  final String sessionId;
++  final String friendId;
++  final String friendName;
++  final bool isInitiator;
++  final Media media;
++  final int? season;
++  final int? episode;
++  final String? episodeName;
++  final double targetPositionSec;
++  final PeerSyncPhase phase;
++  final bool friendBuffering;
++
++  PeerWatchSession copyWith({
++    Media? media,
++    int? season,
++    int? episode,
++    String? episodeName,
++    double? targetPositionSec,
++    PeerSyncPhase? phase,
++    bool? friendBuffering,
++  }) =>
++      PeerWatchSession(
++        sessionId: sessionId,
++        friendId: friendId,
++        friendName: friendName,
++        isInitiator: isInitiator,
++        media: media ?? this.media,
++        season: season ?? this.season,
++        episode: episode ?? this.episode,
++        episodeName: episodeName ?? this.episodeName,
++        targetPositionSec: targetPositionSec ?? this.targetPositionSec,
++        phase: phase ?? this.phase,
++        friendBuffering: friendBuffering ?? this.friendBuffering,
++      );
++}
++
++enum PeerSyncAction { go, play, pause, seek, skip, speed, episode, buffering, heartbeat, leave }
++
++class PeerSyncCommand {
++  const PeerSyncCommand({
++    required this.sessionId,
++    required this.friendId,
++    required this.friendName,
++    required this.action,
++    this.position = 0,
++    this.playing = false,
++    this.rate = 1,
++    this.goDelayMs = 0,
++    this.buffering = false,
++    this.label,
++    this.media,
++    this.season,
++    this.episode,
++    this.episodeName,
++  });
++
++  final String sessionId;
++  final String friendId;
++  final String friendName;
++  final PeerSyncAction action;
++  final double position;
++  final bool playing;
++  final double rate;
++  final int goDelayMs;
++  final bool buffering;
++  final String? label;
++  final Media? media;
++  final int? season;
++  final int? episode;
++  final String? episodeName;
++}
++
++/// Abstract relay transport (default: [NtfyPeerTransport]; tests inject an in-memory bus).
++abstract class PeerTransport {
++  Future<void> publish(String topic, String body, {required bool cache});
++  void subscribe(Set<String> topics, {required int sinceEpochSec, required void Function(String topic, String body, int timeSec) onMessage});
++  void dispose();
++}
++
++/// Multiplexed WebSocket + HTTP POST transport backed by ntfy (default `https://ntfy.sh`).
++/// Every message body is already AES-256-GCM encrypted before reaching this transport.
++class NtfyPeerTransport implements PeerTransport {
++  NtfyPeerTransport({String baseUrl = 'https://ntfy.sh'}) : _baseUrl = _normalizeBase(baseUrl);
++
++  String _baseUrl;
++  WebSocketChannel? _ws;
++  StreamSubscription<dynamic>? _wsSub;
++  Timer? _reconnectTimer;
++  int _backoffSec = 2;
++  Set<String> _topics = const {};
++  int _sinceSec = 0;
++  void Function(String topic, String body, int timeSec)? _onMessage;
++  bool _disposed = false;
++
++  static String _normalizeBase(String url) {
++    var u = url.trim();
++    if (u.isEmpty) u = 'https://ntfy.sh';
++    while (u.endsWith('/')) {
++      u = u.substring(0, u.length - 1);
++    }
++    return u;
++  }
++
++  void updateBaseUrl(String url) {
++    final next = _normalizeBase(url);
++    if (next == _baseUrl) return;
++    _baseUrl = next;
++    if (_topics.isNotEmpty) _connect();
++  }
++
++  @override
++  Future<void> publish(String topic, String body, {required bool cache}) async {
++    try {
++      await http
++          .post(
++            Uri.parse('$_baseUrl/$topic'),
++            headers: {
++              'Content-Type': 'text/plain; charset=utf-8',
++              'Cache': cache ? 'yes' : 'no',
++            },
++            body: body,
++          )
++          .timeout(const Duration(seconds: 8));
++    } catch (_) {}
++  }
++
++  @override
++  void subscribe(
++    Set<String> topics, {
++    required int sinceEpochSec,
++    required void Function(String topic, String body, int timeSec) onMessage,
++  }) {
++    _onMessage = onMessage;
++    _sinceSec = sinceEpochSec;
++    if (setEquals(_topics, topics) && _ws != null) return;
++    _topics = Set<String>.from(topics);
++    _connect();
++  }
++
++  void _connect() {
++    _reconnectTimer?.cancel();
++    _wsSub?.cancel();
++    _ws?.sink.close();
++    _ws = null;
++    if (_disposed || _topics.isEmpty) return;
++
++    final wsBase = _baseUrl.startsWith('https://')
++        ? 'wss://${_baseUrl.substring(8)}'
++        : (_baseUrl.startsWith('http://') ? 'ws://${_baseUrl.substring(7)}' : 'wss://$_baseUrl');
++    final joined = _topics.join(',');
++    final sinceParam = _sinceSec > 0 ? '?since=$_sinceSec' : '?since=12h';
++    final uri = Uri.parse('$wsBase/$joined/ws$sinceParam');
++
++    try {
++      final channel = WebSocketChannel.connect(uri);
++      _ws = channel;
++      _wsSub = channel.stream.listen(
++        (raw) {
++          _backoffSec = 2;
++          if (raw is! String) return;
++          try {
++            final j = jsonDecode(raw);
++            if (j is! Map) return;
++            if (j['event'] != 'message') return;
++            final topic = j['topic'] as String?;
++            final msg = j['message'] as String?;
++            final time = (j['time'] as num?)?.toInt() ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
++            if (topic != null && msg != null) {
++              if (time > _sinceSec) _sinceSec = time;
++              _onMessage?.call(topic, msg, time);
++            }
++          } catch (_) {}
++        },
++        onDone: _scheduleReconnect,
++        onError: (_) => _scheduleReconnect(),
++        cancelOnError: true,
++      );
++    } catch (_) {
++      _scheduleReconnect();
++    }
++  }
++
++  void _scheduleReconnect() {
++    if (_disposed || _topics.isEmpty) return;
++    _ws = null;
++    _reconnectTimer?.cancel();
++    final delay = Duration(seconds: _backoffSec);
++    _backoffSec = (_backoffSec * 2).clamp(2, 16);
++    _reconnectTimer = Timer(delay, _connect);
++  }
++
++  @override
++  void dispose() {
++    _disposed = true;
++    _reconnectTimer?.cancel();
++    _wsSub?.cancel();
++    _ws?.sink.close();
++    _ws = null;
++  }
++}
++
++/// Manages local E2E identity, Private Friends, persistent encrypted live chat, incoming Watch
++/// Together invites, and bidirectional synchronized playback sessions.
++class PeerFriendsService {
++  PeerFriendsService({PeerTransport? transport, String storagePrefix = 'peerFriends'})
++      : _transport = transport ?? NtfyPeerTransport(),
++        _prefix = storagePrefix;
++
++  static final instance = PeerFriendsService();
++
++  final PeerTransport _transport;
++  final String _prefix;
++
++  SharedPreferences? _prefs;
++  PeerKeyPair? _keyPair;
++  bool _initialized = false;
++
++  final displayName = ValueNotifier<String>('VyseTV User');
++  final friends = ValueNotifier<List<PeerFriend>>(const []);
++  final messages = ValueNotifier<Map<String, List<PeerChatMessage>>>(const {});
++  final typingFriends = ValueNotifier<Set<String>>(const {});
++  final activeSession = ValueNotifier<PeerWatchSession?>(null);
++  final incomingInvite = ValueNotifier<PeerWatchInvite?>(null);
++  final totalUnread = ValueNotifier<int>(0);
++
++  final _syncCommands = StreamController<PeerSyncCommand>.broadcast();
++  Stream<PeerSyncCommand> get syncCommands => _syncCommands.stream;
++
++  final _toastMessages = StreamController<({String friendName, String text})>.broadcast();
++  Stream<({String friendName, String text})> get chatNotifications => _toastMessages.stream;
++
++  final _seenIds = <String>{};
++  final _aesCache = <String, Uint8List>{};
++  final _topicToFriendId = <String, String>{};
++  final _typingTimers = <String, Timer>{};
++  Timer? _presenceTimer;
++  Timer? _inviteExpiryTimer;
++  String? _openChatFriendId;
++  String? _currentlyWatchingTitle;
++  int _lastRelaySyncSec = 0;
++
++  PeerKeyPair get keyPair {
++    final kp = _keyPair;
++    if (kp == null) throw StateError('PeerFriendsService not initialized');
++    return kp;
++  }
++
++  bool get isReady => _initialized && _keyPair != null;
++  String get myPeerId => keyPair.peerId;
++  String get myFriendCode => PeerCrypto.encodeFriendCode(name: displayName.value, publicKey: keyPair.publicKey);
++
++  Future<void> initialize() async {
++    if (_initialized) return;
++    _prefs = await SharedPreferences.getInstance();
++
++    final savedPriv = _prefs!.getString('$_prefix.priv');
++    final savedPub = _prefs!.getString('$_prefix.pub');
++    var kp = PeerKeyPair.fromBase64(savedPriv, savedPub);
++    if (kp == null) {
++      kp = PeerCrypto.generateKeyPair();
++      await _prefs!.setString('$_prefix.priv', kp.privateKeyB64);
++      await _prefs!.setString('$_prefix.pub', kp.publicKeyB64);
++    }
++    _keyPair = kp;
++
++    final savedName = _prefs!.getString('$_prefix.name')?.trim();
++    final appName = AppSettings.displayName.value.trim();
++    displayName.value = (savedName != null && savedName.isNotEmpty)
++        ? savedName
++        : (appName.isNotEmpty ? appName : 'VyseTV User');
++
++    _lastRelaySyncSec = _prefs!.getInt('$_prefix.lastSyncSec') ?? 0;
++
++    // Load persisted friends
++    final rawFriends = _prefs!.getString('$_prefix.friends');
++    if (rawFriends != null && rawFriends.isNotEmpty) {
++      try {
++        final list = (jsonDecode(rawFriends) as List)
++            .cast<Map<String, dynamic>>()
++            .map(PeerFriend.fromJson)
++            .nonNulls
++            .toList();
++        friends.value = list;
++      } catch (_) {}
++    }
++
++    // Load persisted chat history
++    final rawMessages = _prefs!.getString('$_prefix.messages');
++    if (rawMessages != null && rawMessages.isNotEmpty) {
++      try {
++        final decoded = (jsonDecode(rawMessages) as Map).cast<String, dynamic>();
++        final loaded = <String, List<PeerChatMessage>>{};
++        for (final entry in decoded.entries) {
++          final items = (entry.value as List)
++              .cast<Map<String, dynamic>>()
++              .map(PeerChatMessage.fromJson)
++              .nonNulls
++              .toList();
++          for (final m in items) {
++            _seenIds.add(m.id);
++          }
++          loaded[entry.key] = items;
++        }
++        messages.value = loaded;
++      } catch (_) {}
++    }
++
++    _initialized = true;
++    _recomputeUnread();
++    _refreshSubscriptions();
++
++    _presenceTimer?.cancel();
++    _presenceTimer = Timer.periodic(const Duration(seconds: 25), (_) => _broadcastPresence());
++    unawaited(_broadcastPresence());
++  }
++
++  void dispose() {
++    _presenceTimer?.cancel();
++    _inviteExpiryTimer?.cancel();
++    for (final t in _typingTimers.values) {
++      t.cancel();
++    }
++    _typingTimers.clear();
++    _transport.dispose();
++    _syncCommands.close();
++    _toastMessages.close();
++  }
++
++  Future<void> setDisplayName(String name) async {
++    final clean = name.trim();
++    if (clean.isEmpty) return;
++    displayName.value = clean;
++    await _prefs?.setString('$_prefix.name', clean);
++    unawaited(_broadcastPresence());
++  }
++
++  void setOpenChat(String? friendId) {
++    _openChatFriendId = friendId;
++    if (friendId != null) {
++      markChatRead(friendId);
++    }
++  }
++
++  void setCurrentlyWatching(String? title) {
++    if (_currentlyWatchingTitle == title) return;
++    _currentlyWatchingTitle = title;
++    unawaited(_broadcastPresence());
++  }
++
++  Uint8List _aesKeyFor(PeerFriend friend) =>
++      _aesCache[friend.peerId] ??= PeerCrypto.deriveSharedAesKey(keyPair.privateKey, friend.publicKey);
++
++  String pairTopicFor(PeerFriend friend) => PeerCrypto.derivePairTopic(keyPair.privateKey, friend.publicKey);
++
++  String safetyCodeFor(PeerFriend friend) => PeerCrypto.safetyCode(keyPair.publicKey, friend.publicKey);
++
++  PeerFriend? friendById(String peerId) => friends.value.where((f) => f.peerId == peerId).firstOrNull;
++
++  void _refreshSubscriptions() {
++    if (!_initialized || _keyPair == null) return;
++    _topicToFriendId.clear();
++    final topics = <String>{keyPair.inboxTopic};
++    for (final f in friends.value) {
++      final t = pairTopicFor(f);
++      _topicToFriendId[t] = f.peerId;
++      topics.add(t);
++    }
++    _transport.subscribe(
++      topics,
++      sinceEpochSec: _lastRelaySyncSec,
++      onMessage: _onRawMessage,
++    );
++  }
++
++  Future<void> _persistFriends() async {
++    await _prefs?.setString('$_prefix.friends', jsonEncode([for (final f in friends.value) f.toJson()]));
++  }
++
++  Future<void> _persistMessages() async {
++    final map = <String, dynamic>{
++      for (final e in messages.value.entries)
++        e.key: [for (final m in e.value.length > 300 ? e.value.sublist(e.value.length - 300) : e.value) m.toJson()],
++    };
++    await _prefs?.setString('$_prefix.messages', jsonEncode(map));
++  }
++
++  void _recomputeUnread() {
++    var sum = 0;
++    for (final f in friends.value) {
++      if (f.status == PeerFriendStatus.incoming) sum++;
++      sum += f.unread;
++    }
++    totalUnread.value = sum;
++  }
++
++  Future<void> _sendToFriend(PeerFriend friend, Map<String, dynamic> payload, {required bool cache}) async {
++    final aesKey = _aesKeyFor(friend);
++    final ct = PeerCrypto.encryptJson(payload, aesKey);
++    final envelope = jsonEncode({'v': 1, 'from': myPeerId, 'ct': ct});
++    await _transport.publish(pairTopicFor(friend), envelope, cache: cache);
++  }
++
++  /// Adds a friend from their `VYSE-F1-...` Friend Code and sends an E2E-encrypted request.
++  Future<({bool ok, String message})> addFriendByCode(String code) async {
++    if (!_initialized) await initialize();
++    final parsed = PeerCrypto.parseFriendCode(code);
++    if (parsed == null) return (ok: false, message: 'Invalid Friend Code. Ask your friend to copy it from Party.');
++    if (parsed.peerId == myPeerId) return (ok: false, message: "That's your own Friend Code.");
++
++    final existing = friendById(parsed.peerId);
++    if (existing != null) {
++      if (existing.status == PeerFriendStatus.incoming) {
++        await acceptFriend(existing.peerId);
++        return (ok: true, message: 'Accepted ${existing.name} as a friend!');
++      }
++      if (existing.status == PeerFriendStatus.accepted) {
++        return (ok: false, message: '${existing.name} is already in your friends list.');
++      }
++      // Re-send outgoing request cleanly
++    }
++
++    final now = DateTime.now().millisecondsSinceEpoch;
++    final friend = PeerFriend(
++      peerId: parsed.peerId,
++      name: parsed.name,
++      publicKeyB64: parsed.publicKeyB64,
++      status: PeerFriendStatus.outgoing,
++      addedAtMs: now,
++    );
++    friends.value = [
++      for (final f in friends.value)
++        if (f.peerId != friend.peerId) f,
++      friend,
++    ];
++    await _persistFriends();
++    _recomputeUnread();
++    _refreshSubscriptions();
++
++    final aesKey = PeerCrypto.deriveSharedAesKey(keyPair.privateKey, parsed.publicKey);
++    final payload = {
++      'id': _uuid.v4(),
++      'type': 'friend_hello',
++      'from': myPeerId,
++      'name': displayName.value,
++      'pk': keyPair.publicKeyB64,
++      'ts': now,
++    };
++    final ct = PeerCrypto.encryptJson(payload, aesKey);
++    final envelope = jsonEncode({'v': 1, 'pk': keyPair.publicKeyB64, 'ct': ct});
++    await _transport.publish(parsed.inboxTopic, envelope, cache: true);
++    return (ok: true, message: 'Friend request sent to ${parsed.name}.');
++  }
++
++  Future<void> acceptFriend(String peerId) async {
++    final existing = friendById(peerId);
++    if (existing == null) return;
++    final updated = existing.copyWith(status: PeerFriendStatus.accepted, lastSeenMs: DateTime.now().millisecondsSinceEpoch);
++    _replaceFriend(updated);
++    await _persistFriends();
++    _recomputeUnread();
++    _refreshSubscriptions();
++
++    await _sendToFriend(
++      updated,
++      {
++        'id': _uuid.v4(),
++        'type': 'friend_accept',
++        'from': myPeerId,
++        'name': displayName.value,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: true,
++    );
++    unawaited(_broadcastPresence());
++  }
++
++  Future<void> removeFriend(String peerId) async {
++    final existing = friendById(peerId);
++    if (existing == null) return;
++    if (activeSession.value?.friendId == peerId) {
++      await leaveWatchSession();
++    }
++    unawaited(_sendToFriend(
++      existing,
++      {'id': _uuid.v4(), 'type': 'friend_remove', 'from': myPeerId, 'ts': DateTime.now().millisecondsSinceEpoch},
++      cache: true,
++    ));
++    friends.value = [for (final f in friends.value) if (f.peerId != peerId) f];
++    _aesCache.remove(peerId);
++    await _persistFriends();
++    _recomputeUnread();
++    _refreshSubscriptions();
++  }
++
++  void _replaceFriend(PeerFriend updated) {
++    friends.value = [
++      for (final f in friends.value) f.peerId == updated.peerId ? updated : f,
++    ];
++  }
++
++  // ───────────────────────── Encrypted Live Chat ─────────────────────────
++
++  Future<PeerChatMessage?> sendChatMessage(String friendId, String text) async {
++    final clean = text.trim();
++    if (clean.isEmpty) return null;
++    final friend = friendById(friendId);
++    if (friend == null || friend.status != PeerFriendStatus.accepted) return null;
++
++    final now = DateTime.now().millisecondsSinceEpoch;
++    final msg = PeerChatMessage(
++      id: _uuid.v4(),
++      friendId: friendId,
++      fromPeerId: myPeerId,
++      text: clean,
++      timestampMs: now,
++    );
++    _appendMessage(friendId, msg);
++    await _sendToFriend(
++      friend,
++      {
++        'id': msg.id,
++        'type': 'chat',
++        'from': myPeerId,
++        'text': clean,
++        'ts': now,
++      },
++      cache: true,
++    );
++    return msg;
++  }
++
++  Future<void> sendTyping(String friendId, {required bool active}) async {
++    final friend = friendById(friendId);
++    if (friend == null || friend.status != PeerFriendStatus.accepted) return;
++    await _sendToFriend(
++      friend,
++      {'id': _uuid.v4(), 'type': 'typing', 'from': myPeerId, 'active': active, 'ts': DateTime.now().millisecondsSinceEpoch},
++      cache: false,
++    );
++  }
++
++  void markChatRead(String friendId) {
++    final friend = friendById(friendId);
++    if (friend == null) return;
++    if (friend.unread > 0) {
++      _replaceFriend(friend.copyWith(unread: 0));
++      unawaited(_persistFriends());
++      _recomputeUnread();
++    }
++    unawaited(_sendToFriend(
++      friend,
++      {'id': _uuid.v4(), 'type': 'chat_read', 'from': myPeerId, 'upToTs': DateTime.now().millisecondsSinceEpoch},
++      cache: false,
++    ));
++  }
++
++  void _appendMessage(String friendId, PeerChatMessage msg) {
++    if (!_seenIds.add(msg.id)) return;
++    final current = Map<String, List<PeerChatMessage>>.from(messages.value);
++    final list = <PeerChatMessage>[...(current[friendId] ?? const <PeerChatMessage>[]), msg]
++      ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
++    current[friendId] = list;
++    messages.value = current;
++    unawaited(_persistMessages());
++  }
++
++  Future<void> _broadcastPresence() async {
++    if (!_initialized) return;
++    final now = DateTime.now().millisecondsSinceEpoch;
++    for (final f in friends.value) {
++      if (f.status != PeerFriendStatus.accepted) continue;
++      unawaited(_sendToFriend(
++        f,
++        {
++          'id': _uuid.v4(),
++          'type': 'presence',
++          'from': myPeerId,
++          'name': displayName.value,
++          if (_currentlyWatchingTitle != null) 'watching': _currentlyWatchingTitle,
++          'ts': now,
++        },
++        cache: false,
++      ));
++    }
++  }
++
++  // ───────────────────────── Watch Together Invites & Bidirectional Sync ─────────────────────────
++
++  static Map<String, dynamic> encodeMedia(Media m) => {
++        'id': m.id,
++        'title': m.title,
++        'tv': m.isTv,
++        'overview': m.overview,
++        'poster_path': m.posterPath,
++        'backdrop_path': m.backdropPath,
++        'vote_average': m.rating,
++        'genre_ids': m.genreIds,
++        'date': m.date.isNotEmpty ? m.date : (m.year ?? ''),
++        if (m.anime) 'anime': true,
++        ...m.addonFields,
++      };
++
++  static Media decodeMedia(Map<String, dynamic> j) {
++    final tv = j['tv'] == true;
++    final date = (j['date'] ?? '') as String;
++    return Media.fromJson({...j, tv ? 'first_air_date' : 'release_date': date}, tv: tv);
++  }
++
++  /// Sends a live "Ask to watch together" invite to [friendId] at the exact [positionSeconds].
++  Future<PeerWatchSession?> sendWatchInvite({
++    required String friendId,
++    required Media media,
++    int? season,
++    int? episode,
++    String? episodeName,
++    required double positionSeconds,
++  }) async {
++    final friend = friendById(friendId);
++    if (friend == null || friend.status != PeerFriendStatus.accepted) return null;
++
++    final sessionId = _uuid.v4();
++    final now = DateTime.now().millisecondsSinceEpoch;
++    final session = PeerWatchSession(
++      sessionId: sessionId,
++      friendId: friend.peerId,
++      friendName: friend.name,
++      isInitiator: true,
++      media: media,
++      season: season,
++      episode: episode,
++      episodeName: episodeName,
++      targetPositionSec: positionSeconds,
++      phase: PeerSyncPhase.inviting,
++    );
++    activeSession.value = session;
++
++    final inv = PeerWatchInvite(
++      id: _uuid.v4(),
++      sessionId: sessionId,
++      fromPeerId: myPeerId,
++      fromName: displayName.value,
++      media: media,
++      season: season,
++      episode: episode,
++      episodeName: episodeName,
++      positionSeconds: positionSeconds,
++      receivedAtMs: now,
++    );
++
++    // Also record in chat history so both friends can look back at it.
++    _appendMessage(
++      friend.peerId,
++      PeerChatMessage(
++        id: 'inv_${inv.id}',
++        friendId: friend.peerId,
++        fromPeerId: myPeerId,
++        text: 'Asked to watch ${inv.displayTitle} at ${inv.formattedPosition}',
++        timestampMs: now,
++        inviteTitle: inv.displayTitle,
++        invitePositionSec: positionSeconds,
++      ),
++    );
++
++    await _sendToFriend(
++      friend,
++      {
++        'id': inv.id,
++        'type': 'watch_invite',
++        'sessionId': sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'media': encodeMedia(media),
++        'season': ?season,
++        'episode': ?episode,
++        'episodeName': ?episodeName,
++        'position': positionSeconds,
++        'ts': now,
++      },
++      cache: false,
++    );
++    return session;
++  }
++
++  /// Accepts an incoming Watch Together invite and enters the synced session (ready-barrier).
++  Future<PeerWatchSession?> acceptIncomingInvite(PeerWatchInvite invite) async {
++    _inviteExpiryTimer?.cancel();
++    if (incomingInvite.value?.id == invite.id) incomingInvite.value = null;
++
++    final friend = friendById(invite.fromPeerId);
++    if (friend == null) return null;
++
++    final session = PeerWatchSession(
++      sessionId: invite.sessionId,
++      friendId: friend.peerId,
++      friendName: friend.name,
++      isInitiator: false,
++      media: invite.media,
++      season: invite.season,
++      episode: invite.episode,
++      episodeName: invite.episodeName,
++      targetPositionSec: invite.positionSeconds,
++      phase: PeerSyncPhase.waitingForGo,
++    );
++    activeSession.value = session;
++
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'watch_accept',
++        'sessionId': invite.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++    return session;
++  }
++
++  Future<void> declineIncomingInvite(PeerWatchInvite invite) async {
++    _inviteExpiryTimer?.cancel();
++    if (incomingInvite.value?.id == invite.id) incomingInvite.value = null;
++    final friend = friendById(invite.fromPeerId);
++    if (friend == null) return;
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'watch_decline',
++        'sessionId': invite.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  /// Called by the player once video has finished loading at [positionSeconds] during Ready-Barrier.
++  Future<void> notifyPlayerReady(double positionSeconds) async {
++    final s = activeSession.value;
++    if (s == null) return;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_ready',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'position': positionSeconds,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  /// Sends the synchronized GO signal (both players start at the exact same moment).
++  Future<void> sendSyncGo(double positionSeconds, {int goDelayMs = 550}) async {
++    final s = activeSession.value;
++    if (s == null) return;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    activeSession.value = s.copyWith(phase: PeerSyncPhase.synced, targetPositionSec: positionSeconds);
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_go',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'position': positionSeconds,
++        'goDelayMs': goDelayMs,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  /// Sends bidirectional playback sync events (play, pause, seek, skip intro/outro, speed, heartbeat).
++  Future<void> sendSyncAction({
++    required PeerSyncAction action,
++    required double position,
++    required bool playing,
++    double rate = 1.0,
++    String? label,
++  }) async {
++    final s = activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.synced) return;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_state',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'action': action.name,
++        'position': position,
++        'playing': playing,
++        'rate': rate,
++        'label': ?label,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  Future<void> sendBuffering({required bool buffering, required double position}) async {
++    final s = activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.synced) return;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_buffering',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'buffering': buffering,
++        'position': position,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  /// Synchronizes switching to another episode (Next / Prev / Episodes drawer / Autoplay Next).
++  Future<void> sendEpisodeChange({
++    required Media media,
++    int? season,
++    int? episode,
++    String? episodeName,
++  }) async {
++    final s = activeSession.value;
++    if (s == null) return;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    activeSession.value = s.copyWith(
++      media: media,
++      season: season,
++      episode: episode,
++      episodeName: episodeName,
++      targetPositionSec: 0,
++      phase: PeerSyncPhase.waitingForFriend,
++      friendBuffering: false,
++    );
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_episode',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'media': encodeMedia(media),
++        'season': ?season,
++        'episode': ?episode,
++        'episodeName': ?episodeName,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  Future<void> leaveWatchSession() async {
++    final s = activeSession.value;
++    if (s == null) return;
++    activeSession.value = null;
++    final friend = friendById(s.friendId);
++    if (friend == null) return;
++    await _sendToFriend(
++      friend,
++      {
++        'id': _uuid.v4(),
++        'type': 'sync_leave',
++        'sessionId': s.sessionId,
++        'from': myPeerId,
++        'fromName': displayName.value,
++        'ts': DateTime.now().millisecondsSinceEpoch,
++      },
++      cache: false,
++    );
++  }
++
++  // ───────────────────────── Incoming Encrypted Packet Router ─────────────────────────
++
++  void _onRawMessage(String topic, String body, int timeSec) {
++    if (!_initialized || _keyPair == null) return;
++    if (timeSec > _lastRelaySyncSec) {
++      _lastRelaySyncSec = timeSec;
++      unawaited(_prefs?.setInt('$_prefix.lastSyncSec', _lastRelaySyncSec));
++    }
++
++    Map<String, dynamic> env;
++    try {
++      final decoded = jsonDecode(body);
++      if (decoded is! Map<String, dynamic>) return;
++      env = decoded;
++    } catch (_) {
++      return;
++    }
++
++    final ct = env['ct'] as String?;
++    if (ct == null || ct.isEmpty) return;
++
++    // 1. Personal Inbox (incoming encrypted friend request)
++    if (topic == keyPair.inboxTopic) {
++      final pkB64 = env['pk'] as String?;
++      if (pkB64 == null || pkB64.isEmpty) return;
++      try {
++        final senderPub = PeerCrypto.decodeBase64Url(pkB64);
++        if (senderPub.length != 33) return;
++        final aesKey = PeerCrypto.deriveSharedAesKey(keyPair.privateKey, senderPub);
++        final payload = PeerCrypto.decryptJson(ct, aesKey);
++        if (payload == null) return;
++        final expectedId = PeerCrypto.peerIdFromPublicKey(senderPub);
++        if (payload['from'] != expectedId || expectedId == myPeerId) return;
++        _handleInboxPayload(payload, pkB64);
++      } catch (_) {}
++      return;
++    }
++
++    // 2. Private Friend Pair Topic
++    final friendId = _topicToFriendId[topic];
++    if (friendId == null) return;
++    if (env['from'] == myPeerId) return;
++    final friend = friendById(friendId);
++    if (friend == null) return;
++
++    final payload = PeerCrypto.decryptJson(ct, _aesKeyFor(friend));
++    if (payload == null || payload['from'] != friend.peerId) return;
++
++    final id = payload['id'] as String?;
++    if (id != null && !_seenIds.add(id)) return;
++
++    _handleFriendPayload(friend, payload);
++  }
++
++  void _handleInboxPayload(Map<String, dynamic> payload, String senderPkB64) {
++    final id = payload['id'] as String?;
++    if (id != null && !_seenIds.add(id)) return;
++    if (payload['type'] != 'friend_hello') return;
++
++    final senderId = payload['from'] as String;
++    final senderName = ((payload['name'] as String?) ?? 'Friend').trim();
++    final now = DateTime.now().millisecondsSinceEpoch;
++    final existing = friendById(senderId);
++
++    if (existing != null) {
++      if (existing.status == PeerFriendStatus.outgoing) {
++        // Mutual add: automatically become accepted friends!
++        unawaited(acceptFriend(senderId));
++      } else if (existing.status == PeerFriendStatus.accepted && senderName.isNotEmpty && senderName != existing.name) {
++        _replaceFriend(existing.copyWith(name: senderName, lastSeenMs: now));
++        unawaited(_persistFriends());
++      }
++      return;
++    }
++
++    final incoming = PeerFriend(
++      peerId: senderId,
++      name: senderName.isEmpty ? 'Friend' : senderName,
++      publicKeyB64: senderPkB64,
++      status: PeerFriendStatus.incoming,
++      addedAtMs: now,
++      lastSeenMs: now,
++    );
++    friends.value = [incoming, ...friends.value];
++    unawaited(_persistFriends());
++    _recomputeUnread();
++    _refreshSubscriptions();
++  }
++
++  void _handleFriendPayload(PeerFriend friend, Map<String, dynamic> p) {
++    final type = p['type'] as String? ?? '';
++    final now = DateTime.now().millisecondsSinceEpoch;
++
++    // Any authenticated packet from an accepted friend refreshes their online presence.
++    if (friend.status == PeerFriendStatus.accepted) {
++      final newName = (p['name'] as String?)?.trim();
++      final watching = p.containsKey('watching') ? (p['watching'] as String?) : friend.watchingTitle;
++      _replaceFriend(friend.copyWith(
++        name: (newName != null && newName.isNotEmpty) ? newName : friend.name,
++        lastSeenMs: now,
++        watchingTitle: watching,
++        clearWatching: p.containsKey('watching') && p['watching'] == null,
++      ));
++    }
++
++    switch (type) {
++      case 'friend_accept':
++        final name = (p['name'] as String?)?.trim();
++        _replaceFriend(friend.copyWith(
++          name: (name != null && name.isNotEmpty) ? name : friend.name,
++          status: PeerFriendStatus.accepted,
++          lastSeenMs: now,
++        ));
++        unawaited(_persistFriends());
++        _recomputeUnread();
++        unawaited(_broadcastPresence());
++
++      case 'friend_remove':
++        if (activeSession.value?.friendId == friend.peerId) {
++          activeSession.value = null;
++        }
++        friends.value = [for (final f in friends.value) if (f.peerId != friend.peerId) f];
++        _aesCache.remove(friend.peerId);
++        unawaited(_persistFriends());
++        _recomputeUnread();
++        _refreshSubscriptions();
++
++      case 'presence':
++        break;
++
++      case 'typing':
++        final active = p['active'] == true;
++        _typingTimers.remove(friend.peerId)?.cancel();
++        final set = Set<String>.from(typingFriends.value);
++        if (active) {
++          set.add(friend.peerId);
++          _typingTimers[friend.peerId] = Timer(const Duration(seconds: 4), () {
++            final next = Set<String>.from(typingFriends.value)..remove(friend.peerId);
++            typingFriends.value = next;
++          });
++        } else {
++          set.remove(friend.peerId);
++        }
++        typingFriends.value = set;
++
++      case 'chat_read':
++        final upTo = (p['upToTs'] as num?)?.toInt() ?? now;
++        final current = Map<String, List<PeerChatMessage>>.from(messages.value);
++        final list = current[friend.peerId];
++        if (list != null) {
++          current[friend.peerId] = [
++            for (final m in list)
++              if (m.fromPeerId == myPeerId && m.timestampMs <= upTo && !m.read) m.copyWith(read: true) else m,
++          ];
++          messages.value = current;
++          unawaited(_persistMessages());
++        }
++
++      case 'chat':
++        final text = (p['text'] as String?)?.trim() ?? '';
++        if (text.isEmpty) return;
++        final msg = PeerChatMessage(
++          id: (p['id'] as String?) ?? _uuid.v4(),
++          friendId: friend.peerId,
++          fromPeerId: friend.peerId,
++          text: text,
++          timestampMs: (p['ts'] as num?)?.toInt() ?? now,
++        );
++        // Clear typing indicator on message arrival
++        _typingTimers.remove(friend.peerId)?.cancel();
++        if (typingFriends.value.contains(friend.peerId)) {
++          typingFriends.value = Set<String>.from(typingFriends.value)..remove(friend.peerId);
++        }
++        final current = Map<String, List<PeerChatMessage>>.from(messages.value);
++        final list = <PeerChatMessage>[...(current[friend.peerId] ?? const <PeerChatMessage>[]), msg]
++          ..sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
++        current[friend.peerId] = list;
++        messages.value = current;
++        unawaited(_persistMessages());
++
++        if (_openChatFriendId == friend.peerId) {
++          markChatRead(friend.peerId);
++        } else {
++          final latest = friendById(friend.peerId) ?? friend;
++          _replaceFriend(latest.copyWith(unread: latest.unread + 1));
++          unawaited(_persistFriends());
++          _recomputeUnread();
++          _toastMessages.add((friendName: latest.name, text: text));
++        }
++
++      case 'watch_invite':
++        final ts = (p['ts'] as num?)?.toInt() ?? now;
++        if ((now - ts).abs() > 90000) return; // Ignore stale invites
++        final mediaJson = p['media'];
++        if (mediaJson is! Map) return;
++        final media = decodeMedia(mediaJson.cast<String, dynamic>());
++        final invite = PeerWatchInvite(
++          id: (p['id'] as String?) ?? _uuid.v4(),
++          sessionId: (p['sessionId'] as String?) ?? _uuid.v4(),
++          fromPeerId: friend.peerId,
++          fromName: (p['fromName'] as String?)?.trim().isNotEmpty == true ? p['fromName'] as String : friend.name,
++          media: media,
++          season: (p['season'] as num?)?.toInt(),
++          episode: (p['episode'] as num?)?.toInt(),
++          episodeName: p['episodeName'] as String?,
++          positionSeconds: (p['position'] as num?)?.toDouble() ?? 0,
++          receivedAtMs: now,
++        );
++        _appendMessage(
++          friend.peerId,
++          PeerChatMessage(
++            id: 'inv_${invite.id}',
++            friendId: friend.peerId,
++            fromPeerId: friend.peerId,
++            text: 'Asked to watch ${invite.displayTitle} at ${invite.formattedPosition}',
++            timestampMs: ts,
++            inviteTitle: invite.displayTitle,
++            invitePositionSec: invite.positionSeconds,
++          ),
++        );
++        incomingInvite.value = invite;
++        _inviteExpiryTimer?.cancel();
++        _inviteExpiryTimer = Timer(const Duration(seconds: 60), () {
++          if (incomingInvite.value?.id == invite.id) incomingInvite.value = null;
++        });
++
++      case 'watch_accept':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        activeSession.value = s.copyWith(phase: PeerSyncPhase.waitingForFriend);
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.pause,
++          position: s.targetPositionSec,
++          playing: false,
++          label: '${friend.name} accepted — waiting to load',
++        ));
++
++      case 'watch_decline':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        activeSession.value = null;
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.leave,
++          label: '${friend.name} declined the invite',
++        ));
++
++      case 'sync_ready':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        final targetPos = (p['position'] as num?)?.toDouble() ?? s.targetPositionSec;
++        activeSession.value = s.copyWith(phase: PeerSyncPhase.synced, targetPositionSec: targetPos);
++        const goDelay = 550;
++        unawaited(sendSyncGo(targetPos, goDelayMs: goDelay));
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.go,
++          position: targetPos,
++          playing: true,
++          goDelayMs: goDelay,
++          label: 'Starting together with ${friend.name}',
++        ));
++
++      case 'sync_go':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        final targetPos = (p['position'] as num?)?.toDouble() ?? s.targetPositionSec;
++        final delay = (p['goDelayMs'] as num?)?.toInt() ?? 450;
++        activeSession.value = s.copyWith(phase: PeerSyncPhase.synced, targetPositionSec: targetPos, friendBuffering: false);
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.go,
++          position: targetPos,
++          playing: true,
++          goDelayMs: (delay - 100).clamp(0, 1200),
++          label: 'Starting together with ${friend.name}',
++        ));
++
++      case 'sync_state':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        final actionName = p['action'] as String? ?? '';
++        final action = PeerSyncAction.values.where((a) => a.name == actionName).firstOrNull;
++        if (action == null) return;
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: action,
++          position: (p['position'] as num?)?.toDouble() ?? 0,
++          playing: p['playing'] == true,
++          rate: (p['rate'] as num?)?.toDouble() ?? 1.0,
++          label: p['label'] as String?,
++        ));
++
++      case 'sync_buffering':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        final buf = p['buffering'] == true;
++        activeSession.value = s.copyWith(friendBuffering: buf);
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.buffering,
++          buffering: buf,
++          position: (p['position'] as num?)?.toDouble() ?? 0,
++          playing: !buf,
++          label: buf ? 'Waiting for ${friend.name} to buffer…' : '${friend.name} is ready',
++        ));
++
++      case 'sync_episode':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        final mediaJson = p['media'];
++        final media = mediaJson is Map ? decodeMedia(mediaJson.cast<String, dynamic>()) : s.media;
++        final season = (p['season'] as num?)?.toInt();
++        final episode = (p['episode'] as num?)?.toInt();
++        final epName = p['episodeName'] as String?;
++        activeSession.value = s.copyWith(
++          media: media,
++          season: season,
++          episode: episode,
++          episodeName: epName,
++          targetPositionSec: 0,
++          phase: PeerSyncPhase.waitingForGo,
++          friendBuffering: false,
++        );
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.episode,
++          media: media,
++          season: season,
++          episode: episode,
++          episodeName: epName,
++          label: '${friend.name} switched episode',
++        ));
++
++      case 'sync_leave':
++        final s = activeSession.value;
++        if (s == null || s.sessionId != p['sessionId']) return;
++        activeSession.value = null;
++        _syncCommands.add(PeerSyncCommand(
++          sessionId: s.sessionId,
++          friendId: friend.peerId,
++          friendName: friend.name,
++          action: PeerSyncAction.leave,
++          label: '${friend.name} left the watch session',
++        ));
++    }
++  }
++}
 diff --git a/lib/data/phone_edit/phone_settings.dart b/lib/data/phone_edit/phone_settings.dart
 index ad30a57..24be309 100644
 --- a/lib/data/phone_edit/phone_settings.dart
@@ -2333,25 +4040,48 @@ index 0000000..7cf86eb
 +  }
 +}
 diff --git a/lib/main.dart b/lib/main.dart
-index 32fc623..14b24c2 100644
+index 32fc623..1e3cee2 100644
 --- a/lib/main.dart
 +++ b/lib/main.dart
-@@ -46,6 +46,7 @@ import 'core/logs/perf.dart';
+@@ -45,8 +45,11 @@ import 'core/nav.dart' show rootNavigatorKey;
+ import 'core/logs/perf.dart';
  import 'core/theme.dart';
  import 'core/tv_theme.dart' show tvLook;
++import 'data/party/peer_friends.dart';
  import 'dpad/dpad_root.dart';
 +import 'dpad/gamepad_service.dart';
  import 'dpad/input_mode_tracker.dart';
++import 'screens/party/watch_invite_overlay.dart';
  import 'core/platform/apple_tv.dart';
  import 'core/platform/device_performance.dart';
-@@ -223,6 +224,7 @@ Future<void> main() async {
+ import 'core/platform/platform_detector.dart' show PlatformDetector, TvDetectionService;
+@@ -223,6 +226,8 @@ Future<void> main() async {
    }
  
    runApp(const VyseApp());
 +  GamepadService.instance.attach();
++  unawaited(PeerFriendsService.instance.initialize());
    // (an LG TV: the remote's Back key is asked for again once the first page is up)
    if (WebOS.isTv) WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(WebosWindow.keepBackKey()));
    // (an Android TV: a renderer picked in Settings drew, so it stays picked)
+@@ -274,7 +279,16 @@ class VyseApp extends StatelessWidget {
+                 return FrameTimingReadout(
+                   child: InterfaceScale(
+                     child: _TvTextSize(
+-                      child: MacFullScreenScope(child: withThemeAccent(DpadRoot(onBack: () => rootNavigatorKey.currentState?.maybePop(), child: child ?? const SizedBox.shrink()))),
++                      child: MacFullScreenScope(
++                        child: withThemeAccent(
++                          WatchInviteOverlay(
++                            child: DpadRoot(
++                              onBack: () => rootNavigatorKey.currentState?.maybePop(),
++                              child: child ?? const SizedBox.shrink(),
++                            ),
++                          ),
++                        ),
++                      ),
+                     ),
+                   ),
+                 );
 diff --git a/lib/screens/anime/anime_page.dart b/lib/screens/anime/anime_page.dart
 index 97e0243..a8ccd51 100644
 --- a/lib/screens/anime/anime_page.dart
@@ -3107,6 +4837,1328 @@ index ff67fe5..07079ef 100644
  class _Chip extends StatelessWidget {
    const _Chip({required this.label, required this.selected, required this.onTap, this.icon});
    final String label;
+diff --git a/lib/screens/party/party_page.dart b/lib/screens/party/party_page.dart
+index 6f2f818..9ae57ef 100644
+--- a/lib/screens/party/party_page.dart
++++ b/lib/screens/party/party_page.dart
+@@ -16,6 +16,7 @@ import '../profile/account_sheet.dart';
+ import '../profile/profile_page.dart';
+ import 'friends_view.dart';
+ import 'member_list.dart';
++import 'peer_friends_view.dart';
+ import 'rooms_view.dart';
+ import 'party_widgets.dart';
+ 
+@@ -148,31 +149,19 @@ class _Guest extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) => _Frame(
+-    maxWidth: 520,
+-    center: true,
+-    child: Column(
+-      mainAxisSize: MainAxisSize.min,
+-      children: [
+-        const _Art(icon: Icons.celebration_rounded),
+-        const SizedBox(height: 26),
+-        const Text('Party', style: TextStyle(fontSize: 34, fontWeight: FontWeight.w900, letterSpacing: -1)),
+-        const SizedBox(height: 10),
+-        Text(
+-          'Hang out with everyone on VyseTV. Profiles, friends, rooms, voice chat and watch parties, all in one place.',
+-          textAlign: TextAlign.center,
+-          style: TextStyle(fontSize: 15, height: 1.5, color: VyseColors.textDim),
+-        ),
+-        const SizedBox(height: 28),
+-        Wrap(
+-          spacing: 10,
+-          runSpacing: 10,
+-          alignment: WrapAlignment.center,
+-          children: [
+-            PillButton(label: 'Create account', icon: Icons.person_add_alt_1_rounded, primary: true, onTap: () => showAccountSheet(context, register: true)),
+-            PillButton(label: 'Sign in', icon: Icons.login_rounded, onTap: () => showAccountSheet(context)),
+-          ],
+-        ),
+-      ],
++    maxWidth: 1120,
++    child: PeerFriendsHub(
++      headerTrailing: Wrap(
++        spacing: 8,
++        runSpacing: 8,
++        children: [
++          PillButton(
++            label: 'Official Party Sign in',
++            icon: Icons.login_rounded,
++            onTap: () => showAccountSheet(context),
++          ),
++        ],
++      ),
+     ),
+   );
+ }
+diff --git a/lib/screens/party/peer_friends_view.dart b/lib/screens/party/peer_friends_view.dart
+new file mode 100644
+index 0000000..18ebed7
+--- /dev/null
++++ b/lib/screens/party/peer_friends_view.dart
+@@ -0,0 +1,975 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:qr_flutter/qr_flutter.dart';
++
++import '../../core/layout.dart';
++import '../../core/theme.dart';
++import '../../data/party/peer_friends.dart';
++import '../../widgets/common.dart';
++
++/// Private, end-to-end encrypted Friends & Live Chat hub (works with zero external account).
++class PeerFriendsHub extends StatefulWidget {
++  const PeerFriendsHub({super.key, this.headerTrailing});
++
++  final Widget? headerTrailing;
++
++  @override
++  State<PeerFriendsHub> createState() => _PeerFriendsHubState();
++}
++
++class _PeerFriendsHubState extends State<PeerFriendsHub> {
++  final _codeCtrl = TextEditingController();
++  final _nameCtrl = TextEditingController();
++  String? _selectedFriendId;
++  bool _adding = false;
++  bool _editingName = false;
++  String? _statusMsg;
++  bool _statusError = false;
++
++  PeerFriendsService get _svc => PeerFriendsService.instance;
++
++  @override
++  void initState() {
++    super.initState();
++    if (!_svc.isReady) unawaited(_svc.initialize());
++    _nameCtrl.text = _svc.displayName.value;
++  }
++
++  @override
++  void dispose() {
++    _svc.setOpenChat(null);
++    _codeCtrl.dispose();
++    _nameCtrl.dispose();
++    super.dispose();
++  }
++
++  void _selectFriend(String? peerId) {
++    setState(() => _selectedFriendId = peerId);
++    _svc.setOpenChat(peerId);
++  }
++
++  Future<void> _copyMyCode() async {
++    if (!_svc.isReady) await _svc.initialize();
++    await Clipboard.setData(ClipboardData(text: _svc.myFriendCode));
++    if (!mounted) return;
++    showToast(
++      context,
++      const Text('Friend Code copied! Send it to your friend.', style: TextStyle(fontSize: 13)),
++      icon: Icons.check_circle_rounded,
++    );
++  }
++
++  Future<void> _showQrDialog() async {
++    if (!_svc.isReady) await _svc.initialize();
++    if (!mounted) return;
++    final code = _svc.myFriendCode;
++    await showDialog<void>(
++      context: context,
++      builder: (ctx) => Dialog(
++        backgroundColor: VyseColors.surface,
++        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
++        child: Padding(
++          padding: const EdgeInsets.all(24),
++          child: ConstrainedBox(
++            constraints: const BoxConstraints(maxWidth: 320),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Text(_svc.displayName.value, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
++                const SizedBox(height: 6),
++                Text(
++                  'Share this code or QR with a friend to connect privately.',
++                  textAlign: TextAlign.center,
++                  style: TextStyle(fontSize: 12.5, color: VyseColors.textDim),
++                ),
++                const SizedBox(height: 18),
++                Container(
++                  padding: const EdgeInsets.all(14),
++                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
++                  child: QrImageView(data: code, size: 200, backgroundColor: Colors.white),
++                ),
++                const SizedBox(height: 16),
++                Row(
++                  mainAxisAlignment: MainAxisAlignment.center,
++                  children: [
++                    PillButton(
++                      label: 'Copy code',
++                      icon: Icons.copy_rounded,
++                      primary: true,
++                      onTap: () {
++                        Navigator.of(ctx).pop();
++                        _copyMyCode();
++                      },
++                    ),
++                    const SizedBox(width: 8),
++                    PillButton(label: 'Close', icon: Icons.close_rounded, onTap: () => Navigator.of(ctx).pop()),
++                  ],
++                ),
++              ],
++            ),
++          ),
++        ),
++      ),
++    );
++  }
++
++  Future<void> _submitAddFriend() async {
++    final raw = _codeCtrl.text.trim();
++    if (raw.isEmpty || _adding) return;
++    setState(() {
++      _adding = true;
++      _statusMsg = null;
++    });
++    final res = await _svc.addFriendByCode(raw);
++    if (!mounted) return;
++    setState(() {
++      _adding = false;
++      _statusMsg = res.message;
++      _statusError = !res.ok;
++      if (res.ok) _codeCtrl.clear();
++    });
++  }
++
++  Future<void> _saveName() async {
++    final clean = _nameCtrl.text.trim();
++    if (clean.isNotEmpty) {
++      await _svc.setDisplayName(clean);
++    }
++    if (mounted) setState(() => _editingName = false);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final phone = Layout.isPhone(context);
++    final wide = MediaQuery.sizeOf(context).width >= 820;
++
++    return ListenableBuilder(
++      listenable: Listenable.merge([
++        _svc.displayName,
++        _svc.friends,
++        _svc.messages,
++        _svc.typingFriends,
++        _svc.activeSession,
++      ]),
++      builder: (context, _) {
++        final allFriends = _svc.friends.value;
++        final incoming = [for (final f in allFriends) if (f.status == PeerFriendStatus.incoming) f];
++        final outgoing = [for (final f in allFriends) if (f.status == PeerFriendStatus.outgoing) f];
++        final accepted = [for (final f in allFriends) if (f.status == PeerFriendStatus.accepted) f]
++          ..sort((a, b) {
++            if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
++            if (a.unread != b.unread) return b.unread.compareTo(a.unread);
++            return a.name.toLowerCase().compareTo(b.name.toLowerCase());
++          });
++
++        final selectedFriend = _selectedFriendId == null
++            ? null
++            : accepted.where((f) => f.peerId == _selectedFriendId).firstOrNull;
++        if (_selectedFriendId != null && selectedFriend == null) {
++          WidgetsBinding.instance.addPostFrameCallback((_) {
++            if (mounted && _selectedFriendId != null) _selectFriend(null);
++          });
++        }
++
++        // On narrow screens, open chat full-area with a Back button.
++        if (!wide && selectedFriend != null) {
++          return SizedBox(
++            height: (MediaQuery.sizeOf(context).height - Layout.windowChrome(context) - 120).clamp(420.0, 900.0),
++            child: PeerChatPane(
++              friend: selectedFriend,
++              onBack: () => _selectFriend(null),
++            ),
++          );
++        }
++
++        final sidebar = Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            _buildHeader(phone),
++            const SizedBox(height: 16),
++            _buildMyCard(phone),
++            const SizedBox(height: 14),
++            _buildAddCard(),
++            if (incoming.isNotEmpty) ...[
++              const SizedBox(height: 18),
++              _sectionLabel('FRIEND REQUESTS (${incoming.length})'),
++              const SizedBox(height: 8),
++              for (final req in incoming) _buildIncomingTile(req),
++            ],
++            if (outgoing.isNotEmpty) ...[
++              const SizedBox(height: 16),
++              _sectionLabel('PENDING SENT (${outgoing.length})'),
++              const SizedBox(height: 8),
++              for (final req in outgoing) _buildOutgoingTile(req),
++            ],
++            const SizedBox(height: 18),
++            _sectionLabel('FRIENDS (${accepted.length})'),
++            const SizedBox(height: 8),
++            if (accepted.isEmpty)
++              _buildEmptyFriends()
++            else
++              for (final f in accepted)
++                _buildFriendTile(f, selected: selectedFriend?.peerId == f.peerId),
++          ],
++        );
++
++        if (!wide) return sidebar;
++
++        return Row(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            SizedBox(width: 390, child: sidebar),
++            const SizedBox(width: 22),
++            Expanded(
++              child: Container(
++                height: (MediaQuery.sizeOf(context).height - Layout.windowChrome(context) - 96).clamp(520.0, 820.0),
++                decoration: BoxDecoration(
++                  color: VyseColors.surface.withValues(alpha: .72),
++                  borderRadius: BorderRadius.circular(18),
++                  border: Border.all(color: VyseColors.ink.withValues(alpha: .08)),
++                ),
++                child: selectedFriend == null
++                    ? _buildChatPlaceholder()
++                    : PeerChatPane(friend: selectedFriend),
++              ),
++            ),
++          ],
++        );
++      },
++    );
++  }
++
++  Widget _buildHeader(bool phone) => Row(
++        crossAxisAlignment: CrossAxisAlignment.center,
++        children: [
++          Container(
++            width: 44,
++            height: 44,
++            decoration: BoxDecoration(
++              borderRadius: BorderRadius.circular(13),
++              gradient: LinearGradient(colors: [VyseColors.accent, VyseColors.violet]),
++            ),
++            child: const Icon(Icons.lock_person_rounded, color: Colors.white, size: 22),
++          ),
++          const SizedBox(width: 14),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(
++                  'Friends & Watch Together',
++                  style: TextStyle(fontSize: phone ? 22 : 25, fontWeight: FontWeight.w900, letterSpacing: -.5),
++                ),
++                Text(
++                  'End-to-end encrypted private chat & instant synced watching',
++                  style: TextStyle(fontSize: 12.5, color: VyseColors.textDim),
++                ),
++              ],
++            ),
++          ),
++          if (widget.headerTrailing != null) ...[
++            const SizedBox(width: 10),
++            widget.headerTrailing!,
++          ],
++        ],
++      );
++
++  Widget _buildMyCard(bool phone) => Container(
++        padding: const EdgeInsets.all(14),
++        decoration: BoxDecoration(
++          color: VyseColors.surface.withValues(alpha: .85),
++          borderRadius: BorderRadius.circular(14),
++          border: Border.all(color: VyseColors.ink.withValues(alpha: .09)),
++        ),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                Expanded(
++                  child: _editingName
++                      ? Row(
++                          children: [
++                            Expanded(
++                              child: TextField(
++                                controller: _nameCtrl,
++                                autofocus: true,
++                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
++                                decoration: const InputDecoration(
++                                  isDense: true,
++                                  hintText: 'Your display name',
++                                  border: OutlineInputBorder(),
++                                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
++                                ),
++                                onSubmitted: (_) => _saveName(),
++                              ),
++                            ),
++                            const SizedBox(width: 6),
++                            IconButton(
++                              icon: const Icon(Icons.check_rounded, size: 18),
++                              tooltip: 'Save name',
++                              onPressed: _saveName,
++                            ),
++                          ],
++                        )
++                      : Row(
++                          children: [
++                            Text(
++                              _svc.displayName.value,
++                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
++                            ),
++                            const SizedBox(width: 6),
++                            InkWell(
++                              borderRadius: BorderRadius.circular(6),
++                              onTap: () {
++                                _nameCtrl.text = _svc.displayName.value;
++                                setState(() => _editingName = true);
++                              },
++                              child: Padding(
++                                padding: const EdgeInsets.all(4),
++                                child: Icon(Icons.edit_rounded, size: 14, color: VyseColors.textFaint),
++                              ),
++                            ),
++                          ],
++                        ),
++                ),
++                Container(
++                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
++                  decoration: BoxDecoration(
++                    color: const Color(0xFF4ADE80).withValues(alpha: .14),
++                    borderRadius: BorderRadius.circular(999),
++                    border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: .35)),
++                  ),
++                  child: const Row(
++                    mainAxisSize: MainAxisSize.min,
++                    children: [
++                      Icon(Icons.lock_rounded, size: 11, color: Color(0xFF4ADE80)),
++                      SizedBox(width: 4),
++                      Text(
++                        'AES-256-GCM',
++                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Color(0xFF4ADE80)),
++                      ),
++                    ],
++                  ),
++                ),
++              ],
++            ),
++            const SizedBox(height: 10),
++            Wrap(
++              spacing: 8,
++              runSpacing: 8,
++              children: [
++                PillButton(
++                  label: 'Copy Friend Code',
++                  icon: Icons.copy_rounded,
++                  primary: true,
++                  onTap: _copyMyCode,
++                ),
++                PillButton(
++                  label: 'QR Code',
++                  icon: Icons.qr_code_2_rounded,
++                  onTap: _showQrDialog,
++                ),
++              ],
++            ),
++          ],
++        ),
++      );
++
++  Widget _buildAddCard() => Container(
++        padding: const EdgeInsets.all(14),
++        decoration: BoxDecoration(
++          color: VyseColors.surface.withValues(alpha: .72),
++          borderRadius: BorderRadius.circular(14),
++          border: Border.all(color: VyseColors.ink.withValues(alpha: .08)),
++        ),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            const Text('Add a friend', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
++            const SizedBox(height: 8),
++            Row(
++              children: [
++                Expanded(
++                  child: TextField(
++                    controller: _codeCtrl,
++                    style: const TextStyle(fontSize: 13),
++                    decoration: InputDecoration(
++                      isDense: true,
++                      hintText: 'Paste friend code (VYSE-F1-...)',
++                      hintStyle: TextStyle(color: VyseColors.textFaint, fontSize: 12.5),
++                      filled: true,
++                      fillColor: VyseColors.bg.withValues(alpha: .65),
++                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++                      border: OutlineInputBorder(
++                        borderRadius: BorderRadius.circular(10),
++                        borderSide: BorderSide(color: VyseColors.ink.withValues(alpha: .12)),
++                      ),
++                      enabledBorder: OutlineInputBorder(
++                        borderRadius: BorderRadius.circular(10),
++                        borderSide: BorderSide(color: VyseColors.ink.withValues(alpha: .12)),
++                      ),
++                    ),
++                    onSubmitted: (_) => _submitAddFriend(),
++                  ),
++                ),
++                const SizedBox(width: 8),
++                PillButton(
++                  label: _adding ? 'Sending…' : 'Add',
++                  icon: Icons.person_add_alt_1_rounded,
++                  primary: true,
++                  onTap: _submitAddFriend,
++                ),
++              ],
++            ),
++            if (_statusMsg != null) ...[
++              const SizedBox(height: 8),
++              Text(
++                _statusMsg!,
++                style: TextStyle(
++                  fontSize: 12,
++                  color: _statusError ? const Color(0xFFF87171) : const Color(0xFF4ADE80),
++                  fontWeight: FontWeight.w600,
++                ),
++              ),
++            ],
++          ],
++        ),
++      );
++
++  Widget _sectionLabel(String text) => Text(
++        text,
++        style: TextStyle(
++          fontSize: 11,
++          fontWeight: FontWeight.w800,
++          letterSpacing: 1.1,
++          color: VyseColors.textFaint,
++        ),
++      );
++
++  Widget _buildIncomingTile(PeerFriend f) => Container(
++        margin: const EdgeInsets.only(bottom: 8),
++        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++        decoration: BoxDecoration(
++          color: VyseColors.accent.withValues(alpha: .10),
++          borderRadius: BorderRadius.circular(12),
++          border: Border.all(color: VyseColors.accent.withValues(alpha: .35)),
++        ),
++        child: Row(
++          children: [
++            _Avatar(name: f.name, online: true),
++            const SizedBox(width: 10),
++            Expanded(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text(f.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
++                  Text('Wants to connect privately', style: TextStyle(fontSize: 11.5, color: VyseColors.textDim)),
++                ],
++              ),
++            ),
++            IconButton(
++              icon: const Icon(Icons.check_circle_rounded, color: Color(0xFF4ADE80)),
++              tooltip: 'Accept',
++              onPressed: () => _svc.acceptFriend(f.peerId),
++            ),
++            IconButton(
++              icon: const Icon(Icons.cancel_rounded, color: Color(0xFFF87171)),
++              tooltip: 'Decline',
++              onPressed: () => _svc.removeFriend(f.peerId),
++            ),
++          ],
++        ),
++      );
++
++  Widget _buildOutgoingTile(PeerFriend f) => Container(
++        margin: const EdgeInsets.only(bottom: 8),
++        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++        decoration: BoxDecoration(
++          color: VyseColors.surface.withValues(alpha: .65),
++          borderRadius: BorderRadius.circular(12),
++          border: Border.all(color: VyseColors.ink.withValues(alpha: .08)),
++        ),
++        child: Row(
++          children: [
++            _Avatar(name: f.name, online: false),
++            const SizedBox(width: 10),
++            Expanded(
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Text(f.name, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
++                  Text('Waiting for acceptance…', style: TextStyle(fontSize: 11.5, color: VyseColors.textFaint)),
++                ],
++              ),
++            ),
++            TextButton(
++              onPressed: () => _svc.removeFriend(f.peerId),
++              child: const Text('Cancel', style: TextStyle(fontSize: 12)),
++            ),
++          ],
++        ),
++      );
++
++  Widget _buildFriendTile(PeerFriend f, {required bool selected}) {
++    final lastMsg = _svc.messages.value[f.peerId]?.lastOrNull;
++    final typing = _svc.typingFriends.value.contains(f.peerId);
++    final subtitle = typing
++        ? 'Typing…'
++        : (f.watchingTitle != null && f.watchingTitle!.isNotEmpty)
++            ? 'Watching ${f.watchingTitle}'
++            : (lastMsg != null ? lastMsg.text : (f.isOnline ? 'Online' : 'Offline · Encrypted chat ready'));
++
++    return Padding(
++      padding: const EdgeInsets.only(bottom: 8),
++      child: Pressable(
++        onTap: () => _selectFriend(f.peerId),
++        builder: (context, hovered, _) => AnimatedContainer(
++          duration: const Duration(milliseconds: 160),
++          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++          decoration: BoxDecoration(
++            color: selected
++                ? VyseColors.accent.withValues(alpha: .16)
++                : VyseColors.surface.withValues(alpha: hovered ? .95 : .7),
++            borderRadius: BorderRadius.circular(12),
++            border: Border.all(
++              color: selected ? VyseColors.accent.withValues(alpha: .55) : VyseColors.ink.withValues(alpha: .08),
++            ),
++          ),
++          child: Row(
++            children: [
++              _Avatar(name: f.name, online: f.isOnline),
++              const SizedBox(width: 11),
++              Expanded(
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Row(
++                      children: [
++                        Expanded(
++                          child: Text(
++                            f.name,
++                            maxLines: 1,
++                            overflow: TextOverflow.ellipsis,
++                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
++                          ),
++                        ),
++                        if (f.unread > 0)
++                          Container(
++                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
++                            decoration: BoxDecoration(
++                              color: VyseColors.accent,
++                              borderRadius: BorderRadius.circular(999),
++                            ),
++                            child: Text(
++                              '${f.unread}',
++                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: Colors.black),
++                            ),
++                          ),
++                      ],
++                    ),
++                    const SizedBox(height: 2),
++                    Text(
++                      subtitle,
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: TextStyle(
++                        fontSize: 12,
++                        color: typing
++                            ? VyseColors.accent
++                            : (f.watchingTitle != null ? const Color(0xFF4ADE80) : VyseColors.textDim),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++              IconButton(
++                icon: Icon(Icons.delete_outline_rounded, size: 17, color: VyseColors.textFaint),
++                tooltip: 'Remove friend',
++                onPressed: () => _svc.removeFriend(f.peerId),
++              ),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++
++  Widget _buildEmptyFriends() => Container(
++        padding: const EdgeInsets.all(18),
++        decoration: BoxDecoration(
++          color: VyseColors.surface.withValues(alpha: .45),
++          borderRadius: BorderRadius.circular(14),
++          border: Border.all(color: VyseColors.ink.withValues(alpha: .06)),
++        ),
++        child: Text(
++          'No friends added yet. Copy your Friend Code above and send it to a friend — once connected, you can chat privately with end-to-end encryption and invite each other straight from the video player right edge.',
++          style: TextStyle(fontSize: 12.5, height: 1.5, color: VyseColors.textDim),
++        ),
++      );
++
++  Widget _buildChatPlaceholder() => Center(
++        child: Padding(
++          padding: const EdgeInsets.all(32),
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              Icon(Icons.forum_rounded, size: 42, color: VyseColors.textFaint.withValues(alpha: .6)),
++              const SizedBox(height: 14),
++              const Text('Private Encrypted Chat', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
++              const SizedBox(height: 6),
++              Text(
++                'Pick a friend on the left to start chatting.\nMessages stay saved locally and encrypt end-to-end with ECDH P-256 + AES-256-GCM.\nWhile watching any movie or episode, hover the right edge of the player to invite friends to watch in sync.',
++                textAlign: TextAlign.center,
++                style: TextStyle(fontSize: 13, height: 1.5, color: VyseColors.textDim),
++              ),
++            ],
++          ),
++        ),
++      );
++}
++
++/// Reusable live E2E-encrypted chat pane (used both inside Party and inside the Player edge drawer).
++class PeerChatPane extends StatefulWidget {
++  const PeerChatPane({super.key, required this.friend, this.onBack, this.compact = false});
++
++  final PeerFriend friend;
++  final VoidCallback? onBack;
++  final bool compact;
++
++  @override
++  State<PeerChatPane> createState() => _PeerChatPaneState();
++}
++
++class _PeerChatPaneState extends State<PeerChatPane> {
++  final _inputCtrl = TextEditingController();
++  final _scrollCtrl = ScrollController();
++  Timer? _typingDebounce;
++  bool _sentTyping = false;
++  int _lastCount = 0;
++
++  PeerFriendsService get _svc => PeerFriendsService.instance;
++
++  @override
++  void initState() {
++    super.initState();
++    _svc.setOpenChat(widget.friend.peerId);
++  }
++
++  @override
++  void didUpdateWidget(covariant PeerChatPane oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (oldWidget.friend.peerId != widget.friend.peerId) {
++      _svc.setOpenChat(widget.friend.peerId);
++      _lastCount = 0;
++    }
++  }
++
++  @override
++  void dispose() {
++    _typingDebounce?.cancel();
++    if (_sentTyping) unawaited(_svc.sendTyping(widget.friend.peerId, active: false));
++    _inputCtrl.dispose();
++    _scrollCtrl.dispose();
++    super.dispose();
++  }
++
++  void _onChanged(String val) {
++    final hasText = val.trim().isNotEmpty;
++    if (hasText && !_sentTyping) {
++      _sentTyping = true;
++      unawaited(_svc.sendTyping(widget.friend.peerId, active: true));
++    }
++    _typingDebounce?.cancel();
++    _typingDebounce = Timer(const Duration(seconds: 2), () {
++      if (_sentTyping) {
++        _sentTyping = false;
++        unawaited(_svc.sendTyping(widget.friend.peerId, active: false));
++      }
++    });
++  }
++
++  Future<void> _send() async {
++    final text = _inputCtrl.text.trim();
++    if (text.isEmpty) return;
++    _inputCtrl.clear();
++    _typingDebounce?.cancel();
++    if (_sentTyping) {
++      _sentTyping = false;
++      unawaited(_svc.sendTyping(widget.friend.peerId, active: false));
++    }
++    await _svc.sendChatMessage(widget.friend.peerId, text);
++    _scrollToBottom();
++  }
++
++  void _scrollToBottom() {
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (_scrollCtrl.hasClients) {
++        _scrollCtrl.animateTo(
++          _scrollCtrl.position.maxScrollExtent,
++          duration: const Duration(milliseconds: 220),
++          curve: Curves.easeOutCubic,
++        );
++      }
++    });
++  }
++
++  static String _fmtTime(int ms) {
++    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
++    final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
++    final m = dt.minute.toString().padLeft(2, '0');
++    final ap = dt.hour >= 12 ? 'PM' : 'AM';
++    return '$h:$m $ap';
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return ListenableBuilder(
++      listenable: Listenable.merge([_svc.messages, _svc.typingFriends, _svc.friends]),
++      builder: (context, _) {
++        final liveFriend = _svc.friendById(widget.friend.peerId) ?? widget.friend;
++        final chatList = _svc.messages.value[liveFriend.peerId] ?? const [];
++        final isTyping = _svc.typingFriends.value.contains(liveFriend.peerId);
++        if (chatList.length != _lastCount) {
++          _lastCount = chatList.length;
++          _scrollToBottom();
++        }
++        final safety = _svc.isReady ? _svc.safetyCodeFor(liveFriend) : '';
++
++        return Column(
++          children: [
++            Container(
++              padding: EdgeInsets.fromLTRB(widget.compact ? 10 : 16, 10, widget.compact ? 10 : 16, 10),
++              decoration: BoxDecoration(
++                border: Border(bottom: BorderSide(color: VyseColors.ink.withValues(alpha: .08))),
++              ),
++              child: Row(
++                children: [
++                  if (widget.onBack != null) ...[
++                    IconButton(
++                      icon: const Icon(Icons.arrow_back_rounded, size: 19),
++                      onPressed: widget.onBack,
++                      padding: EdgeInsets.zero,
++                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
++                    ),
++                    const SizedBox(width: 6),
++                  ],
++                  _Avatar(name: liveFriend.name, online: liveFriend.isOnline, size: widget.compact ? 30 : 36),
++                  const SizedBox(width: 10),
++                  Expanded(
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.start,
++                      children: [
++                        Text(
++                          liveFriend.name,
++                          maxLines: 1,
++                          overflow: TextOverflow.ellipsis,
++                          style: TextStyle(fontSize: widget.compact ? 13.5 : 15, fontWeight: FontWeight.w800),
++                        ),
++                        Row(
++                          children: [
++                            const Icon(Icons.lock_rounded, size: 11, color: Color(0xFF4ADE80)),
++                            const SizedBox(width: 4),
++                            Expanded(
++                              child: Text(
++                                isTyping
++                                    ? 'Typing…'
++                                    : (safety.isNotEmpty ? 'E2E encrypted · $safety' : 'End-to-end encrypted'),
++                                maxLines: 1,
++                                overflow: TextOverflow.ellipsis,
++                                style: TextStyle(
++                                  fontSize: 11,
++                                  color: isTyping ? VyseColors.accent : VyseColors.textFaint,
++                                ),
++                              ),
++                            ),
++                          ],
++                        ),
++                      ],
++                    ),
++                  ),
++                ],
++              ),
++            ),
++            Expanded(
++              child: chatList.isEmpty
++                  ? Center(
++                      child: Padding(
++                        padding: const EdgeInsets.all(20),
++                        child: Text(
++                          'Messages with ${liveFriend.name} are end-to-end encrypted.\nSay hi — your history stays saved so you can always come back to it.',
++                          textAlign: TextAlign.center,
++                          style: TextStyle(fontSize: 12.5, height: 1.5, color: VyseColors.textDim),
++                        ),
++                      ),
++                    )
++                  : ListView.builder(
++                      controller: _scrollCtrl,
++                      padding: EdgeInsets.symmetric(horizontal: widget.compact ? 10 : 16, vertical: 12),
++                      itemCount: chatList.length,
++                      itemBuilder: (_, i) {
++                        final msg = chatList[i];
++                        final mine = _svc.isReady && msg.fromPeerId == _svc.myPeerId;
++                        final isInvite = msg.inviteTitle != null;
++                        return Align(
++                          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
++                          child: Container(
++                            margin: const EdgeInsets.only(bottom: 8),
++                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
++                            constraints: BoxConstraints(maxWidth: widget.compact ? 230 : 420),
++                            decoration: BoxDecoration(
++                              color: isInvite
++                                  ? VyseColors.violet.withValues(alpha: .22)
++                                  : (mine ? VyseColors.accent.withValues(alpha: .22) : VyseColors.bg.withValues(alpha: .85)),
++                              borderRadius: BorderRadius.circular(12),
++                              border: Border.all(
++                                color: isInvite
++                                    ? VyseColors.violet.withValues(alpha: .45)
++                                    : (mine
++                                        ? VyseColors.accent.withValues(alpha: .4)
++                                        : VyseColors.ink.withValues(alpha: .08)),
++                              ),
++                            ),
++                            child: Column(
++                              crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
++                              children: [
++                                if (isInvite)
++                                  Padding(
++                                    padding: const EdgeInsets.only(bottom: 3),
++                                    child: Row(
++                                      mainAxisSize: MainAxisSize.min,
++                                      children: [
++                                        Icon(Icons.live_tv_rounded, size: 13, color: VyseColors.accent),
++                                        const SizedBox(width: 5),
++                                        Text(
++                                          'WATCH TOGETHER',
++                                          style: TextStyle(
++                                            fontSize: 9.5,
++                                            fontWeight: FontWeight.w800,
++                                            letterSpacing: 0.9,
++                                            color: VyseColors.accent,
++                                          ),
++                                        ),
++                                      ],
++                                    ),
++                                  ),
++                                Text(msg.text, style: const TextStyle(fontSize: 13.5, height: 1.35)),
++                                const SizedBox(height: 3),
++                                Row(
++                                  mainAxisSize: MainAxisSize.min,
++                                  children: [
++                                    Text(
++                                      _fmtTime(msg.timestampMs),
++                                      style: TextStyle(fontSize: 10, color: VyseColors.textFaint),
++                                    ),
++                                    if (mine) ...[
++                                      const SizedBox(width: 4),
++                                      Icon(
++                                        msg.read ? Icons.done_all_rounded : Icons.done_rounded,
++                                        size: 12,
++                                        color: msg.read ? const Color(0xFF4ADE80) : VyseColors.textFaint,
++                                      ),
++                                    ],
++                                  ],
++                                ),
++                              ],
++                            ),
++                          ),
++                        );
++                      },
++                    ),
++            ),
++            Container(
++              padding: EdgeInsets.fromLTRB(widget.compact ? 8 : 12, 8, widget.compact ? 8 : 12, 10),
++              decoration: BoxDecoration(
++                border: Border(top: BorderSide(color: VyseColors.ink.withValues(alpha: .08))),
++              ),
++              child: Row(
++                children: [
++                  Expanded(
++                    child: TextField(
++                      controller: _inputCtrl,
++                      onChanged: _onChanged,
++                      onSubmitted: (_) => _send(),
++                      style: const TextStyle(fontSize: 13),
++                      decoration: InputDecoration(
++                        isDense: true,
++                        hintText: 'Message ${liveFriend.name}…',
++                        hintStyle: TextStyle(color: VyseColors.textFaint, fontSize: 12.5),
++                        filled: true,
++                        fillColor: VyseColors.bg.withValues(alpha: .72),
++                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
++                        border: OutlineInputBorder(
++                          borderRadius: BorderRadius.circular(10),
++                          borderSide: BorderSide(color: VyseColors.ink.withValues(alpha: .1)),
++                        ),
++                        enabledBorder: OutlineInputBorder(
++                          borderRadius: BorderRadius.circular(10),
++                          borderSide: BorderSide(color: VyseColors.ink.withValues(alpha: .1)),
++                        ),
++                      ),
++                    ),
++                  ),
++                  const SizedBox(width: 8),
++                  IconButton.filled(
++                    style: IconButton.styleFrom(
++                      backgroundColor: VyseColors.accent,
++                      foregroundColor: Colors.black,
++                    ),
++                    icon: const Icon(Icons.send_rounded, size: 17),
++                    tooltip: 'Send encrypted message',
++                    onPressed: _send,
++                  ),
++                ],
++              ),
++            ),
++          ],
++        );
++      },
++    );
++  }
++}
++
++class _Avatar extends StatelessWidget {
++  const _Avatar({required this.name, required this.online, this.size = 36});
++  final String name;
++  final bool online;
++  final double size;
++
++  @override
++  Widget build(BuildContext context) {
++    final letter = name.trim().isEmpty ? '?' : name.trim()[0].toUpperCase();
++    return Stack(
++      clipBehavior: Clip.none,
++      children: [
++        Container(
++          width: size,
++          height: size,
++          decoration: BoxDecoration(
++            shape: BoxShape.circle,
++            gradient: LinearGradient(
++              colors: [VyseColors.accent.withValues(alpha: .85), VyseColors.violet.withValues(alpha: .85)],
++            ),
++          ),
++          alignment: Alignment.center,
++          child: Text(letter, style: TextStyle(fontSize: size * .44, fontWeight: FontWeight.w800, color: Colors.white)),
++        ),
++        Positioned(
++          right: -1,
++          bottom: -1,
++          child: Container(
++            width: size * .31,
++            height: size * .31,
++            decoration: BoxDecoration(
++              color: online ? const Color(0xFF4ADE80) : const Color(0xFF6B7280),
++              shape: BoxShape.circle,
++              border: Border.all(color: VyseColors.bg, width: 2),
++            ),
++          ),
++        ),
++      ],
++    );
++  }
++}
+diff --git a/lib/screens/party/watch_invite_overlay.dart b/lib/screens/party/watch_invite_overlay.dart
+new file mode 100644
+index 0000000..dcb67e7
+--- /dev/null
++++ b/lib/screens/party/watch_invite_overlay.dart
+@@ -0,0 +1,278 @@
++import 'dart:async';
++import 'dart:io';
++
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:window_manager/window_manager.dart';
++
++import '../../core/nav.dart' show rootNavigatorKey;
++import '../../core/theme.dart';
++import '../../data/anime/anilist.dart' show AniList;
++import '../../data/anime/anime_sources.dart' show AnimeTarget;
++import '../../data/party/peer_friends.dart';
++import '../../widgets/common.dart' show PillButton, showToast;
++import '../../widgets/section_chrome.dart' show NetImage;
++import '../player/player_page.dart';
++
++/// Mounted once above the app in `main.dart`: focuses the desktop window when a friend invites
++/// you to watch together, asks Yes/No with the exact title & timestamp, and launches synced playback.
++class WatchInviteOverlay extends StatefulWidget {
++  const WatchInviteOverlay({super.key, required this.child});
++  final Widget child;
++
++  @override
++  State<WatchInviteOverlay> createState() => _WatchInviteOverlayState();
++}
++
++class _WatchInviteOverlayState extends State<WatchInviteOverlay> {
++  StreamSubscription<({String friendName, String text})>? _chatSub;
++  String? _lastFocusedInviteId;
++  bool _opening = false;
++
++  PeerFriendsService get _svc => PeerFriendsService.instance;
++
++  @override
++  void initState() {
++    super.initState();
++    _svc.incomingInvite.addListener(_onInviteChanged);
++    _chatSub = _svc.chatNotifications.listen((n) {
++      final ctx = rootNavigatorKey.currentContext;
++      if (ctx == null || !ctx.mounted) return;
++      showToast(
++        ctx,
++        Text('${n.friendName}: ${n.text}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
++        icon: Icons.lock_rounded,
++      );
++    });
++  }
++
++  @override
++  void dispose() {
++    _svc.incomingInvite.removeListener(_onInviteChanged);
++    _chatSub?.cancel();
++    super.dispose();
++  }
++
++  void _onInviteChanged() {
++    final invite = _svc.incomingInvite.value;
++    if (invite != null && invite.id != _lastFocusedInviteId) {
++      _lastFocusedInviteId = invite.id;
++      unawaited(_bringAppToFront());
++    }
++  }
++
++  Future<void> _bringAppToFront() async {
++    if (kIsWeb) return;
++    if (!(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) return;
++    try {
++      if (await windowManager.isMinimized()) await windowManager.restore();
++      await windowManager.show();
++      await windowManager.setAlwaysOnTop(true);
++      await windowManager.focus();
++      Future<void>.delayed(const Duration(milliseconds: 450), () {
++        unawaited(windowManager.setAlwaysOnTop(false).catchError((Object _) {}));
++      });
++    } catch (_) {}
++  }
++
++  Future<void> _accept(PeerWatchInvite invite) async {
++    if (_opening) return;
++    setState(() => _opening = true);
++    try {
++      final session = await _svc.acceptIncomingInvite(invite);
++      if (session == null || !mounted) return;
++
++      AnimeTarget? animeTarget;
++      if (invite.media.anime) {
++        try {
++          final full = await AniList.details(invite.media.id);
++          animeTarget = AnimeTarget(full);
++        } catch (_) {}
++      }
++
++      final ep = invite.episode != null
++          ? PlayerEpisode(
++              season: invite.season ?? (invite.media.anime ? 0 : 1),
++              number: invite.episode!,
++              name: invite.episodeName,
++            )
++          : null;
++
++      final nav = rootNavigatorKey.currentState;
++      if (nav == null) return;
++      unawaited(nav.push(
++        MaterialPageRoute<void>(
++          builder: (_) => PlayerPage(
++            media: invite.media,
++            episode: ep,
++            anime: animeTarget,
++          ),
++        ),
++      ));
++    } finally {
++      if (mounted) setState(() => _opening = false);
++    }
++  }
++
++  Future<void> _decline(PeerWatchInvite invite) async {
++    await _svc.declineIncomingInvite(invite);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return Stack(
++      children: [
++        widget.child,
++        ValueListenableBuilder<PeerWatchInvite?>(
++          valueListenable: _svc.incomingInvite,
++          builder: (context, invite, _) {
++            if (invite == null) return const SizedBox.shrink();
++            return Positioned.fill(
++              child: Material(
++                color: Colors.black.withValues(alpha: .62),
++                child: Center(
++                  child: Container(
++                    margin: const EdgeInsets.all(20),
++                    padding: const EdgeInsets.all(20),
++                    constraints: const BoxConstraints(maxWidth: 440),
++                    decoration: BoxDecoration(
++                      color: VyseColors.surface,
++                      borderRadius: BorderRadius.circular(18),
++                      border: Border.all(color: VyseColors.accent.withValues(alpha: .45), width: 1.4),
++                      boxShadow: [
++                        BoxShadow(
++                          color: Colors.black.withValues(alpha: .6),
++                          blurRadius: 32,
++                          offset: const Offset(0, 12),
++                        ),
++                      ],
++                    ),
++                    child: Column(
++                      mainAxisSize: MainAxisSize.min,
++                      crossAxisAlignment: CrossAxisAlignment.stretch,
++                      children: [
++                        Row(
++                          children: [
++                            Container(
++                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
++                              decoration: BoxDecoration(
++                                color: VyseColors.accent.withValues(alpha: .16),
++                                borderRadius: BorderRadius.circular(999),
++                                border: Border.all(color: VyseColors.accent.withValues(alpha: .45)),
++                              ),
++                              child: Row(
++                                mainAxisSize: MainAxisSize.min,
++                                children: [
++                                  Icon(Icons.live_tv_rounded, size: 13, color: VyseColors.accent),
++                                  const SizedBox(width: 5),
++                                  Text(
++                                    'WATCH TOGETHER INVITE',
++                                    style: TextStyle(
++                                      fontSize: 10,
++                                      fontWeight: FontWeight.w800,
++                                      letterSpacing: 1.1,
++                                      color: VyseColors.accent,
++                                    ),
++                                  ),
++                                ],
++                              ),
++                            ),
++                            const Spacer(),
++                            const Icon(Icons.lock_rounded, size: 13, color: Color(0xFF4ADE80)),
++                            const SizedBox(width: 4),
++                            Text('Encrypted', style: TextStyle(fontSize: 11, color: VyseColors.textFaint)),
++                          ],
++                        ),
++                        const SizedBox(height: 16),
++                        Row(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          children: [
++                            ClipRRect(
++                              borderRadius: BorderRadius.circular(10),
++                              child: SizedBox(
++                                width: 68,
++                                height: 102,
++                                child: NetImage(url: invite.media.poster(), fallback: Icons.movie_outlined),
++                              ),
++                            ),
++                            const SizedBox(width: 14),
++                            Expanded(
++                              child: Column(
++                                crossAxisAlignment: CrossAxisAlignment.start,
++                                children: [
++                                  Text(
++                                    '${invite.fromName} asks to watch',
++                                    style: TextStyle(fontSize: 13, color: VyseColors.textDim, fontWeight: FontWeight.w600),
++                                  ),
++                                  const SizedBox(height: 4),
++                                  Text(
++                                    invite.displayTitle,
++                                    maxLines: 2,
++                                    overflow: TextOverflow.ellipsis,
++                                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, height: 1.2),
++                                  ),
++                                  if (invite.episodeName != null && invite.episodeName!.isNotEmpty) ...[
++                                    const SizedBox(height: 3),
++                                    Text(
++                                      invite.episodeName!,
++                                      maxLines: 1,
++                                      overflow: TextOverflow.ellipsis,
++                                      style: TextStyle(fontSize: 12.5, color: VyseColors.textDim),
++                                    ),
++                                  ],
++                                  const SizedBox(height: 10),
++                                  Container(
++                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
++                                    decoration: BoxDecoration(
++                                      color: VyseColors.bg.withValues(alpha: .8),
++                                      borderRadius: BorderRadius.circular(8),
++                                      border: Border.all(color: VyseColors.ink.withValues(alpha: .1)),
++                                    ),
++                                    child: Row(
++                                      mainAxisSize: MainAxisSize.min,
++                                      children: [
++                                        Icon(Icons.schedule_rounded, size: 14, color: VyseColors.accent),
++                                        const SizedBox(width: 6),
++                                        Text(
++                                          'Starting at ${invite.formattedPosition}',
++                                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
++                                        ),
++                                      ],
++                                    ),
++                                  ),
++                                ],
++                              ),
++                            ),
++                          ],
++                        ),
++                        const SizedBox(height: 18),
++                        Row(
++                          children: [
++                            Expanded(
++                              child: PillButton(
++                                label: _opening ? 'Joining…' : 'Yes, watch together',
++                                icon: Icons.play_arrow_rounded,
++                                primary: true,
++                                onTap: () => _accept(invite),
++                              ),
++                            ),
++                            const SizedBox(width: 10),
++                            PillButton(
++                              label: 'No',
++                              icon: Icons.close_rounded,
++                              onTap: () => _decline(invite),
++                            ),
++                          ],
++                        ),
++                      ],
++                    ),
++                  ),
++                ),
++              ),
++            );
++          },
++        ),
++      ],
++    );
++  }
++}
 diff --git a/lib/screens/player/content_warning_overlay.dart b/lib/screens/player/content_warning_overlay.dart
 new file mode 100644
 index 0000000..47c2010
@@ -3279,6 +6331,544 @@ index 0000000..47c2010
 +      ),
 +    );
 +  }
++}
+diff --git a/lib/screens/player/friends_edge_drawer.dart b/lib/screens/player/friends_edge_drawer.dart
+new file mode 100644
+index 0000000..f48d005
+--- /dev/null
++++ b/lib/screens/player/friends_edge_drawer.dart
+@@ -0,0 +1,532 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++
++import '../../core/theme.dart';
++import '../../data/party/peer_friends.dart';
++import '../party/peer_friends_view.dart';
++
++/// Right-edge hover Friends drawer inside the video player.
++/// Hovering over the middle-right edge expands outward into a sleek Friends & Quick Chat panel
++/// where you can press "Ask" to invite a friend to watch the exact title & timestamp together.
++class FriendsEdgeDrawer extends StatefulWidget {
++  const FriendsEdgeDrawer({
++    super.key,
++    required this.title,
++    this.episodeCode,
++    required this.position,
++    required this.onAskFriend,
++    required this.onSyncNow,
++    required this.onLeaveSession,
++    this.onOpenChanged,
++    this.compact = false,
++  });
++
++  final String title;
++  final String? episodeCode;
++  final ValueNotifier<Duration> position;
++  final Future<void> Function(PeerFriend friend) onAskFriend;
++  final VoidCallback onSyncNow;
++  final VoidCallback onLeaveSession;
++  final ValueChanged<bool>? onOpenChanged;
++  final bool compact;
++
++  @override
++  State<FriendsEdgeDrawer> createState() => _FriendsEdgeDrawerState();
++}
++
++class _FriendsEdgeDrawerState extends State<FriendsEdgeDrawer> {
++  bool _open = false;
++  bool _pinned = false;
++  bool _hovered = false;
++  String? _chatFriendId;
++  Timer? _closeTimer;
++
++  PeerFriendsService get _svc => PeerFriendsService.instance;
++
++  @override
++  void dispose() {
++    _closeTimer?.cancel();
++    if (_chatFriendId != null) _svc.setOpenChat(null);
++    super.dispose();
++  }
++
++  void _setOpen(bool value) {
++    if (_open == value) return;
++    setState(() => _open = value);
++    widget.onOpenChanged?.call(value);
++    if (!value && _chatFriendId != null) {
++      _svc.setOpenChat(null);
++      _chatFriendId = null;
++    }
++  }
++
++  void _onHoverEnter() {
++    _hovered = true;
++    _closeTimer?.cancel();
++    _setOpen(true);
++  }
++
++  void _onHoverExit() {
++    _hovered = false;
++    if (_pinned || _chatFriendId != null) return;
++    _closeTimer?.cancel();
++    _closeTimer = Timer(const Duration(milliseconds: 340), () {
++      if (mounted && !_hovered && !_pinned && _chatFriendId == null) {
++        _setOpen(false);
++      }
++    });
++  }
++
++  static String _fmt(Duration d) {
++    final total = d.inSeconds.clamp(0, 86400);
++    final h = total ~/ 3600;
++    final m = (total % 3600) ~/ 60;
++    final s = total % 60;
++    final mm = m.toString().padLeft(2, '0');
++    final ss = s.toString().padLeft(2, '0');
++    return h > 0 ? '$h:$mm:$ss' : '$m:$ss';
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return ListenableBuilder(
++      listenable: Listenable.merge([
++        _svc.friends,
++        _svc.activeSession,
++        _svc.totalUnread,
++      ]),
++      builder: (context, _) {
++        final accepted = [
++          for (final f in _svc.friends.value)
++            if (f.status == PeerFriendStatus.accepted) f,
++        ]..sort((a, b) {
++            if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
++            return a.name.toLowerCase().compareTo(b.name.toLowerCase());
++          });
++
++        final session = _svc.activeSession.value;
++        final unread = _svc.totalUnread.value;
++        final chatFriend = _chatFriendId == null
++            ? null
++            : accepted.where((f) => f.peerId == _chatFriendId).firstOrNull;
++        final panelWidth = widget.compact ? 276.0 : 320.0;
++        final panelHeight = widget.compact ? 360.0 : 450.0;
++
++        return Align(
++          alignment: Alignment.centerRight,
++          child: MouseRegion(
++            onEnter: (_) => _onHoverEnter(),
++            onExit: (_) => _onHoverExit(),
++            child: Row(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.center,
++              children: [
++                // Center-right pull tab (always reachable on hover or tap)
++                GestureDetector(
++                  behavior: HitTestBehavior.opaque,
++                  onTap: () {
++                    if (_open) {
++                      _pinned = false;
++                      _chatFriendId = null;
++                      _svc.setOpenChat(null);
++                      _setOpen(false);
++                    } else {
++                      _pinned = true;
++                      _setOpen(true);
++                    }
++                  },
++                  child: AnimatedContainer(
++                    duration: const Duration(milliseconds: 220),
++                    curve: Curves.easeOutCubic,
++                    width: _open ? 24 : 26,
++                    height: 82,
++                    decoration: BoxDecoration(
++                      color: session != null
++                          ? VyseColors.accent.withValues(alpha: .88)
++                          : const Color(0xCC0D1018),
++                      borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
++                      border: Border(
++                        left: BorderSide(color: Colors.white.withValues(alpha: .18)),
++                        top: BorderSide(color: Colors.white.withValues(alpha: .18)),
++                        bottom: BorderSide(color: Colors.white.withValues(alpha: .18)),
++                      ),
++                      boxShadow: [
++                        BoxShadow(
++                          color: Colors.black.withValues(alpha: .45),
++                          blurRadius: 14,
++                          offset: const Offset(-2, 0),
++                        ),
++                      ],
++                    ),
++                    child: Column(
++                      mainAxisAlignment: MainAxisAlignment.center,
++                      children: [
++                        Icon(
++                          _open ? Icons.chevron_right_rounded : Icons.people_alt_rounded,
++                          size: 16,
++                          color: session != null ? Colors.black : Colors.white.withValues(alpha: .9),
++                        ),
++                        if (unread > 0 && !_open) ...[
++                          const SizedBox(height: 5),
++                          Container(
++                            width: 7,
++                            height: 7,
++                            decoration: const BoxDecoration(color: Color(0xFF4ADE80), shape: BoxShape.circle),
++                          ),
++                        ] else if (session != null && !_open) ...[
++                          const SizedBox(height: 5),
++                          Container(
++                            width: 6,
++                            height: 6,
++                            decoration: const BoxDecoration(color: Colors.black, shape: BoxShape.circle),
++                          ),
++                        ],
++                      ],
++                    ),
++                  ),
++                ),
++
++                // Expanding outward from middle-right
++                AnimatedContainer(
++                  duration: const Duration(milliseconds: 240),
++                  curve: Curves.easeOutCubic,
++                  width: _open ? panelWidth : 0,
++                  height: _open ? panelHeight : 82,
++                  clipBehavior: Clip.hardEdge,
++                  decoration: BoxDecoration(
++                    color: const Color(0xEC0B0D14),
++                    borderRadius: const BorderRadius.horizontal(left: Radius.circular(14)),
++                    border: _open
++                        ? Border(
++                            left: BorderSide(color: Colors.white.withValues(alpha: .14)),
++                            top: BorderSide(color: Colors.white.withValues(alpha: .14)),
++                            bottom: BorderSide(color: Colors.white.withValues(alpha: .14)),
++                          )
++                        : null,
++                    boxShadow: _open
++                        ? [
++                            BoxShadow(
++                              color: Colors.black.withValues(alpha: .6),
++                              blurRadius: 24,
++                              offset: const Offset(-6, 0),
++                            ),
++                          ]
++                        : null,
++                  ),
++                  child: !_open
++                      ? const SizedBox.shrink()
++                      : SizedBox(
++                          width: panelWidth,
++                          height: panelHeight,
++                          child: chatFriend != null
++                              ? PeerChatPane(
++                                  friend: chatFriend,
++                                  compact: true,
++                                  onBack: () {
++                                    _svc.setOpenChat(null);
++                                    setState(() => _chatFriendId = null);
++                                  },
++                                )
++                              : _buildFriendsBody(accepted, session),
++                        ),
++                ),
++              ],
++            ),
++          ),
++        );
++      },
++    );
++  }
++
++  Widget _buildFriendsBody(List<PeerFriend> accepted, PeerWatchSession? session) {
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Padding(
++          padding: const EdgeInsets.fromLTRB(14, 12, 8, 8),
++          child: Row(
++            children: [
++              Icon(Icons.people_alt_rounded, size: 16, color: VyseColors.accent),
++              const SizedBox(width: 8),
++              const Expanded(
++                child: Text(
++                  'Watch with Friends',
++                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: Colors.white),
++                ),
++              ),
++              IconButton(
++                icon: Icon(
++                  _pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
++                  size: 16,
++                  color: _pinned ? VyseColors.accent : Colors.white.withValues(alpha: .6),
++                ),
++                tooltip: _pinned ? 'Unpin drawer' : 'Keep open',
++                onPressed: () => setState(() => _pinned = !_pinned),
++                padding: EdgeInsets.zero,
++                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
++              ),
++              IconButton(
++                icon: Icon(Icons.close_rounded, size: 17, color: Colors.white.withValues(alpha: .7)),
++                tooltip: 'Close',
++                onPressed: () {
++                  _pinned = false;
++                  _setOpen(false);
++                },
++                padding: EdgeInsets.zero,
++                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
++              ),
++            ],
++          ),
++        ),
++        // Live current title + timestamp bar
++        Padding(
++          padding: const EdgeInsets.symmetric(horizontal: 14),
++          child: ValueListenableBuilder<Duration>(
++            valueListenable: widget.position,
++            builder: (_, pos, _) => Container(
++              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
++              decoration: BoxDecoration(
++                color: Colors.white.withValues(alpha: .06),
++                borderRadius: BorderRadius.circular(8),
++                border: Border.all(color: Colors.white.withValues(alpha: .08)),
++              ),
++              child: Row(
++                children: [
++                  Expanded(
++                    child: Text(
++                      widget.episodeCode != null ? '${widget.title} · ${widget.episodeCode}' : widget.title,
++                      maxLines: 1,
++                      overflow: TextOverflow.ellipsis,
++                      style: TextStyle(fontSize: 11.5, color: Colors.white.withValues(alpha: .88), fontWeight: FontWeight.w600),
++                    ),
++                  ),
++                  const SizedBox(width: 8),
++                  Text(
++                    _fmt(pos),
++                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: VyseColors.accent),
++                  ),
++                ],
++              ),
++            ),
++          ),
++        ),
++        if (session != null) ...[
++          const SizedBox(height: 10),
++          Padding(
++            padding: const EdgeInsets.symmetric(horizontal: 14),
++            child: Container(
++              padding: const EdgeInsets.all(10),
++              decoration: BoxDecoration(
++                color: const Color(0xFF4ADE80).withValues(alpha: .13),
++                borderRadius: BorderRadius.circular(10),
++                border: Border.all(color: const Color(0xFF4ADE80).withValues(alpha: .4)),
++              ),
++              child: Column(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  Row(
++                    children: [
++                      const Icon(Icons.sync_rounded, size: 14, color: Color(0xFF4ADE80)),
++                      const SizedBox(width: 6),
++                      Expanded(
++                        child: Text(
++                          switch (session.phase) {
++                            PeerSyncPhase.inviting => 'Asking ${session.friendName}…',
++                            PeerSyncPhase.waitingForFriend => 'Waiting for ${session.friendName} to load…',
++                            PeerSyncPhase.waitingForGo => 'Loading to sync with ${session.friendName}…',
++                            PeerSyncPhase.synced => session.friendBuffering
++                                ? 'Waiting for ${session.friendName} to buffer…'
++                                : 'Synced with ${session.friendName}',
++                          },
++                          maxLines: 1,
++                          overflow: TextOverflow.ellipsis,
++                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF4ADE80)),
++                        ),
++                      ),
++                    ],
++                  ),
++                  const SizedBox(height: 8),
++                  Row(
++                    children: [
++                      Expanded(
++                        child: _MiniActionBtn(
++                          label: 'Chat',
++                          icon: Icons.chat_bubble_outline_rounded,
++                          onTap: () => setState(() => _chatFriendId = session.friendId),
++                        ),
++                      ),
++                      const SizedBox(width: 6),
++                      if (session.phase == PeerSyncPhase.synced) ...[
++                        Expanded(
++                          child: _MiniActionBtn(
++                            label: 'Sync',
++                            icon: Icons.refresh_rounded,
++                            onTap: widget.onSyncNow,
++                          ),
++                        ),
++                        const SizedBox(width: 6),
++                      ],
++                      _MiniActionBtn(
++                        label: 'Leave',
++                        icon: Icons.logout_rounded,
++                        danger: true,
++                        onTap: widget.onLeaveSession,
++                      ),
++                    ],
++                  ),
++                ],
++              ),
++            ),
++          ),
++        ],
++        const SizedBox(height: 10),
++        Expanded(
++          child: accepted.isEmpty
++              ? Center(
++                  child: Padding(
++                    padding: const EdgeInsets.all(20),
++                    child: Text(
++                      'No friends yet.\nOpen the Party tab to copy your Friend Code and add friends.',
++                      textAlign: TextAlign.center,
++                      style: TextStyle(fontSize: 12, height: 1.5, color: Colors.white.withValues(alpha: .6)),
++                    ),
++                  ),
++                )
++              : ListView.builder(
++                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
++                  itemCount: accepted.length,
++                  itemBuilder: (_, i) {
++                    final f = accepted[i];
++                    final inThisSession = session?.friendId == f.peerId;
++                    return Container(
++                      margin: const EdgeInsets.only(bottom: 7),
++                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
++                      decoration: BoxDecoration(
++                        color: Colors.white.withValues(alpha: .06),
++                        borderRadius: BorderRadius.circular(10),
++                        border: Border.all(
++                          color: inThisSession
++                              ? const Color(0xFF4ADE80).withValues(alpha: .45)
++                              : Colors.white.withValues(alpha: .08),
++                        ),
++                      ),
++                      child: Row(
++                        children: [
++                          Container(
++                            width: 8,
++                            height: 8,
++                            decoration: BoxDecoration(
++                              color: f.isOnline ? const Color(0xFF4ADE80) : const Color(0xFF6B7280),
++                              shape: BoxShape.circle,
++                            ),
++                          ),
++                          const SizedBox(width: 9),
++                          Expanded(
++                            child: Column(
++                              crossAxisAlignment: CrossAxisAlignment.start,
++                              children: [
++                                Text(
++                                  f.name,
++                                  maxLines: 1,
++                                  overflow: TextOverflow.ellipsis,
++                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.white),
++                                ),
++                                Text(
++                                  f.watchingTitle != null
++                                      ? 'Watching ${f.watchingTitle}'
++                                      : (f.isOnline ? 'Online' : 'Offline'),
++                                  maxLines: 1,
++                                  overflow: TextOverflow.ellipsis,
++                                  style: TextStyle(fontSize: 11, color: Colors.white.withValues(alpha: .55)),
++                                ),
++                              ],
++                            ),
++                          ),
++                          IconButton(
++                            icon: Badge(
++                              isLabelVisible: f.unread > 0,
++                              label: Text('${f.unread}', style: const TextStyle(fontSize: 9)),
++                              child: Icon(Icons.chat_bubble_outline_rounded, size: 16, color: Colors.white.withValues(alpha: .75)),
++                            ),
++                            tooltip: 'Private chat',
++                            onPressed: () => setState(() => _chatFriendId = f.peerId),
++                            padding: EdgeInsets.zero,
++                            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
++                          ),
++                          const SizedBox(width: 4),
++                          if (inThisSession)
++                            Container(
++                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
++                              decoration: BoxDecoration(
++                                color: const Color(0xFF4ADE80).withValues(alpha: .18),
++                                borderRadius: BorderRadius.circular(7),
++                              ),
++                              child: Text(
++                                session!.phase == PeerSyncPhase.synced ? 'Synced' : 'Asking…',
++                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFF4ADE80)),
++                              ),
++                            )
++                          else
++                            InkWell(
++                              borderRadius: BorderRadius.circular(7),
++                              onTap: () => widget.onAskFriend(f),
++                              child: Container(
++                                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
++                                decoration: BoxDecoration(
++                                  color: VyseColors.accent,
++                                  borderRadius: BorderRadius.circular(7),
++                                ),
++                                child: const Text(
++                                  'Ask',
++                                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Colors.black),
++                                ),
++                              ),
++                            ),
++                        ],
++                      ),
++                    );
++                  },
++                ),
++        ),
++      ],
++    );
++  }
++}
++
++class _MiniActionBtn extends StatelessWidget {
++  const _MiniActionBtn({required this.label, required this.icon, required this.onTap, this.danger = false});
++  final String label;
++  final IconData icon;
++  final VoidCallback onTap;
++  final bool danger;
++
++  @override
++  Widget build(BuildContext context) => InkWell(
++        borderRadius: BorderRadius.circular(7),
++        onTap: onTap,
++        child: Container(
++          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
++          decoration: BoxDecoration(
++            color: danger ? const Color(0xFFF87171).withValues(alpha: .18) : Colors.white.withValues(alpha: .1),
++            borderRadius: BorderRadius.circular(7),
++          ),
++          child: Row(
++            mainAxisAlignment: MainAxisAlignment.center,
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              Icon(icon, size: 13, color: danger ? const Color(0xFFF87171) : Colors.white),
++              const SizedBox(width: 4),
++              Text(
++                label,
++                style: TextStyle(
++                  fontSize: 11,
++                  fontWeight: FontWeight.w700,
++                  color: danger ? const Color(0xFFF87171) : Colors.white,
++                ),
++              ),
++            ],
++          ),
++        ),
++      );
 +}
 diff --git a/lib/screens/player/player_chrome.dart b/lib/screens/player/player_chrome.dart
 index 57b1fa2..eefb36d 100644
@@ -4481,10 +8071,18 @@ index faf78b3..2e56e4e 100644
 +  );
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..b85e6af 100644
+index 4111547..3f98e7e 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
-@@ -57,6 +57,7 @@ import '../../data/subtitles/sound_sync.dart';
+@@ -30,6 +30,7 @@ import '../../data/anime/anime_sources.dart';
+ import '../../data/anime/anime_tmdb.dart';
+ import '../../data/playback/intro_db.dart';
+ import '../../data/party/party.dart' show PartyPresence;
++import '../../data/party/peer_friends.dart';
+ import '../../data/party/rooms.dart' show Rooms;
+ import '../../data/party/voice.dart';
+ import '../party/party_strip.dart';
+@@ -57,6 +58,7 @@ import '../../data/subtitles/sound_sync.dart';
  import '../../data/subtitles/subtitle_style.dart';
  import '../../data/subtitles/subtitle_match.dart';
  import '../../data/subtitles/subtitles.dart' as sub;
@@ -4492,15 +8090,16 @@ index 4111547..b85e6af 100644
  import '../../data/catalog/meta_addons.dart';
  import '../../data/catalog/tmdb.dart' hide Video;
  import '../../data/discord/discord_status.dart';
-@@ -75,6 +76,7 @@ import 'player_episodes.dart';
+@@ -75,6 +77,8 @@ import 'player_episodes.dart';
  import 'player_info.dart';
  import 'player_menus.dart';
  import 'caption_overlay.dart';
 +import 'content_warning_overlay.dart';
++import 'friends_edge_drawer.dart';
  import 'picture_shape.dart';
  import 'seek_burst.dart';
  import 'sources_page.dart';
-@@ -488,6 +490,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -488,6 +492,20 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _started = false; // first frame shown; the backdrop stays away after that
    bool _playing = false;
    String? _error;
@@ -4508,10 +8107,20 @@ index 4111547..b85e6af 100644
 +  bool _contentWarningVisible = false;
 +  bool _contentWarningShown = false;
 +  Timer? _contentWarningTimer;
++
++  // ── private friend Watch Together sync ──
++  StreamSubscription<PeerSyncCommand>? _peerSyncSub;
++  Timer? _peerHeartbeatTimer;
++  Timer? _peerBufferTimer;
++  Timer? _peerGoTimer;
++  bool _applyingPeerSync = false;
++  bool _peerReadySent = false;
++  bool _peerSentBuffering = false;
++  String? _peerStatusBanner;
  
    // ── sources & subtitles ──
    List<StreamSource> _sources = [];
-@@ -665,6 +671,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -665,6 +683,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _subsLoading = true;
    List<pz.AudioTrack> _audioTracks = const [];
    pz.AudioTrack? _audioNow;
@@ -4520,23 +8129,33 @@ index 4111547..b85e6af 100644
    List<SyncCue> _cues = const []; // lines of the subtitle in use, for the sync panel
    // ── automatic subtitle sync (data/subtitles/auto_sync.dart): the downloaded file in use is
    // timed by the video's own subtitles, read from the video file's index, or heard as the film
-@@ -721,6 +729,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -721,6 +741,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      if (SubLog.enabled) unawaited(_player.setLogLevel('info').catchError((Object _) {}));
      _poke();
      _scheduleUpNext();
 +    unawaited(_loadContentWarning());
++    _initPeerSync();
      if (widget.party) {
        WatchParty.playerOpen++;
        WatchParty.state.addListener(_partyChanged);
-@@ -780,6 +789,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -745,6 +767,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         if (v && _earAtWork && _started && !_reopening && DateTime.now().difference(_seekAt) > const Duration(seconds: 3)) _earGivesWay();
+         // the report card counts a stop to load again (a seek's own loading is not one)
+         if (v && _reportFrame && !_reopening && DateTime.now().difference(_seekAt) > const Duration(seconds: 3)) _editReport((r) => r.withRebuffer());
++        _onPeerBufferingChanged(v);
+         if (!widget.party) return;
+         _stallTimer?.cancel();
+         if (v) {
+@@ -780,6 +803,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (!_started && !_buffering && p > Duration.zero && mounted) {
            setState(() => _started = true);
            _discord();
 +          _maybeShowContentWarning();
++          _checkPeerReadyBarrier();
          }
        }))
        ..add(_player.streams.duration.listen((d) {
-@@ -796,6 +806,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -796,6 +821,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        ..add(_player.streams.tracks.listen((t) {
          final audio = t.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
          if (mounted) setState(() => _audioTracks = audio);
@@ -4551,7 +8170,7 @@ index 4111547..b85e6af 100644
          _scanTimer?.cancel();
          _scanTimer = Timer(const Duration(milliseconds: 300), _scanEmbedded);
          // after every load (a reopen for a seek, a quality or server switch), make sure the
-@@ -818,7 +836,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -818,7 +851,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _reportFirstFrame();
          _usenetFirstFrame();
        }))
@@ -4563,15 +8182,24 @@ index 4111547..b85e6af 100644
        // (why it did not play: on the report card, and said on screen when it ended the video)
        ..add(_player.streams.fileLoadFailed.listen((_) => _gaveUp = true))
        ..add(_player.streams.error.listen(_onPlayerError))
-@@ -967,6 +988,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -967,6 +1003,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      if (pz.Pip.active.value) unawaited(pz.Pip.exit());
      _sleepTimer?.cancel();
      _tapSkipTimer?.cancel();
 +    _contentWarningTimer?.cancel();
++    _disposePeerSync();
      _ear.stop();
      unawaited(_display.restore());
      _scanTimer?.cancel();
-@@ -1318,6 +1340,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1155,6 +1193,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     }
+     _seekTo(to);
+     _partyReport(position: to);
++    _peerSyncSend(PeerSyncAction.seek, position: to.inMilliseconds / 1000, playing: _playing);
+   }
+ 
+   /// The bar goes to [to] at once; the engine gets it through [_seekBurst]: at once when nothing
+@@ -1318,6 +1357,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      } else {
        await mpv.setProperty('sub-files', path);
      }
@@ -4581,7 +8209,7 @@ index 4111547..b85e6af 100644
      // mpv only switches an external file on by itself when its language is a wanted one
      final lang = path == null ? null : RegExp(r'\.([a-z]{2,3})\.\w+$').firstMatch(path)?[1];
      if (lang != null) await mpv.setProperty('slang', lang);
-@@ -1383,6 +1408,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1383,6 +1425,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          : (src.hls && !_nativeHlsSeek && _variants.isNotEmpty ? StreamProxy.narrow(src.url, _highest.url) : src.url);
      if (!src.hls) {
        // another file of the same episode: open it where we are
@@ -4589,7 +8217,7 @@ index 4111547..b85e6af 100644
        _holdAt(at);
        await _prepOpen();
        await _open(pz.Media(_playUrl, headers: src.headers, start: at), play: _playing);
-@@ -1400,10 +1426,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1400,10 +1443,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    void _pickSource(int i) {
      if (i == _source) return;
@@ -4615,7 +8243,7 @@ index 4111547..b85e6af 100644
    }
  
    String _audioName(pz.AudioTrack t) {
-@@ -1764,6 +1802,38 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1764,6 +1819,295 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _display.match(fps: fps, duration: _duration.value, width: _videoW, height: _videoH);
    }
  
@@ -4651,10 +8279,267 @@ index 4111547..b85e6af 100644
 +    });
 +  }
 +
++  void _initPeerSync() {
++    final svc = PeerFriendsService.instance;
++    if (!svc.isReady) unawaited(svc.initialize());
++    svc.setCurrentlyWatching(_ep == null ? widget.media.title : '${widget.media.title} · ${_ep!.code}');
++    final s = svc.activeSession.value;
++    if (s != null && s.phase == PeerSyncPhase.waitingForGo && s.media.key == widget.media.key) {
++      if (s.targetPositionSec > 1) {
++        _resumeOverride = Duration(milliseconds: (s.targetPositionSec * 1000).round());
++      }
++      _peerStatusBanner = 'Loading to sync with ${s.friendName}…';
++    }
++    _peerSyncSub = svc.syncCommands.listen(_onPeerSyncCommand);
++    _peerHeartbeatTimer = Timer.periodic(const Duration(seconds: 5), (_) => _sendPeerHeartbeat());
++  }
++
++  void _disposePeerSync() {
++    _peerSyncSub?.cancel();
++    _peerHeartbeatTimer?.cancel();
++    _peerBufferTimer?.cancel();
++    _peerGoTimer?.cancel();
++    final svc = PeerFriendsService.instance;
++    svc.setCurrentlyWatching(null);
++    if (svc.activeSession.value != null) {
++      unawaited(svc.leaveWatchSession());
++    }
++  }
++
++  Future<void> _askFriendToWatch(PeerFriend friend) async {
++    final posSec = _position.value.inMilliseconds / 1000;
++    final session = await PeerFriendsService.instance.sendWatchInvite(
++      friendId: friend.peerId,
++      media: widget.media,
++      season: _ep?.season,
++      episode: _ep?.number,
++      episodeName: _ep?.name,
++      positionSeconds: posSec,
++    );
++    if (session != null && mounted) {
++      showToast(
++        context,
++        Text('Asked ${friend.name} to watch together', style: const TextStyle(fontSize: 13)),
++        icon: Icons.live_tv_rounded,
++      );
++    }
++  }
++
++  void _forcePeerSyncNow() {
++    _peerSyncSend(
++      PeerSyncAction.seek,
++      position: _position.value.inMilliseconds / 1000,
++      playing: _playing,
++      rate: _speed,
++    );
++    if (mounted) {
++      showToast(context, const Text('Synced timestamp with friend', style: TextStyle(fontSize: 13)), icon: Icons.sync_rounded);
++    }
++  }
++
++  void _peerSyncSend(
++    PeerSyncAction action, {
++    required double position,
++    required bool playing,
++    double? rate,
++    String? label,
++  }) {
++    if (_applyingPeerSync) return;
++    final s = PeerFriendsService.instance.activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.synced) return;
++    unawaited(PeerFriendsService.instance.sendSyncAction(
++      action: action,
++      position: position,
++      playing: playing,
++      rate: rate ?? _speed,
++      label: label,
++    ));
++  }
++
++  void _checkPeerReadyBarrier() {
++    final s = PeerFriendsService.instance.activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.waitingForGo || _peerReadySent) return;
++    _peerReadySent = true;
++    _applyingPeerSync = true;
++    try {
++      final target = Duration(milliseconds: (s.targetPositionSec * 1000).round());
++      if ((_position.value - target).abs() > const Duration(milliseconds: 1200) && _duration.value > Duration.zero) {
++        _seekTo(target);
++      }
++      _player.pause();
++    } finally {
++      _applyingPeerSync = false;
++    }
++    if (mounted) setState(() => _peerStatusBanner = 'Ready — starting with ${s.friendName}…');
++    unawaited(PeerFriendsService.instance.notifyPlayerReady(s.targetPositionSec));
++  }
++
++  void _onPeerBufferingChanged(bool buffering) {
++    final s = PeerFriendsService.instance.activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.synced || !_started) return;
++    _peerBufferTimer?.cancel();
++    if (buffering && _playing) {
++      _peerBufferTimer = Timer(const Duration(milliseconds: 1500), () {
++        if (!mounted || !_buffering || !_started) return;
++        _peerSentBuffering = true;
++        unawaited(PeerFriendsService.instance.sendBuffering(
++          buffering: true,
++          position: _position.value.inMilliseconds / 1000,
++        ));
++      });
++    } else if (!buffering && _peerSentBuffering) {
++      _peerSentBuffering = false;
++      unawaited(PeerFriendsService.instance.sendBuffering(
++        buffering: false,
++        position: _position.value.inMilliseconds / 1000,
++      ));
++    }
++  }
++
++  void _sendPeerHeartbeat() {
++    final s = PeerFriendsService.instance.activeSession.value;
++    if (s == null || s.phase != PeerSyncPhase.synced || !s.isInitiator || !_started || !_playing || _buffering) return;
++    _peerSyncSend(
++      PeerSyncAction.heartbeat,
++      position: _position.value.inMilliseconds / 1000,
++      playing: true,
++      rate: _speed,
++    );
++  }
++
++  static String _fmtPeerSec(double seconds) {
++    final total = seconds.round().clamp(0, 86400);
++    final h = total ~/ 3600;
++    final m = (total % 3600) ~/ 60;
++    final s = total % 60;
++    final mm = m.toString().padLeft(2, '0');
++    final ss = s.toString().padLeft(2, '0');
++    return h > 0 ? '$h:$mm:$ss' : '$m:$ss';
++  }
++
++  void _onPeerSyncCommand(PeerSyncCommand cmd) {
++    if (!mounted) return;
++    _applyingPeerSync = true;
++    try {
++      final target = Duration(milliseconds: (cmd.position * 1000).round());
++      switch (cmd.action) {
++        case PeerSyncAction.go:
++          _peerGoTimer?.cancel();
++          if ((_position.value - target).abs() > const Duration(milliseconds: 700) && _duration.value > Duration.zero) {
++            _seekTo(target);
++          }
++          _player.pause();
++          setState(() => _peerStatusBanner = 'Starting together with ${cmd.friendName}…');
++          _peerGoTimer = Timer(Duration(milliseconds: cmd.goDelayMs.clamp(0, 1500)), () {
++            if (!mounted) return;
++            _applyingPeerSync = true;
++            try {
++              setState(() => _peerStatusBanner = null);
++              _player.play();
++            } finally {
++              _applyingPeerSync = false;
++            }
++          });
++
++        case PeerSyncAction.play:
++          if ((_position.value - target).abs() > const Duration(milliseconds: 1000)) _seekTo(target);
++          setState(() => _peerStatusBanner = null);
++          _player.play();
++          showToast(context, Text('${cmd.friendName} resumed', style: const TextStyle(fontSize: 13)), icon: Icons.play_arrow_rounded);
++
++        case PeerSyncAction.pause:
++          if ((_position.value - target).abs() > const Duration(milliseconds: 1000)) _seekTo(target);
++          _player.pause();
++          if (cmd.label != null && cmd.label!.contains('waiting')) {
++            setState(() => _peerStatusBanner = cmd.label);
++          } else {
++            showToast(context, Text('${cmd.friendName} paused', style: const TextStyle(fontSize: 13)), icon: Icons.pause_rounded);
++          }
++
++        case PeerSyncAction.seek:
++          _seekTo(target);
++          showToast(
++            context,
++            Text('${cmd.friendName} jumped to ${_fmtPeerSec(cmd.position)}', style: const TextStyle(fontSize: 13)),
++            icon: Icons.fast_forward_rounded,
++          );
++
++        case PeerSyncAction.skip:
++          setState(() {
++            if (_segNow != null) _segDismissed.add(_segNow!);
++            _segNow = null;
++          });
++          _seekTo(target);
++          showToast(
++            context,
++            Text('${cmd.friendName} ${cmd.label ?? 'skipped ahead'}', style: const TextStyle(fontSize: 13)),
++            icon: Icons.skip_next_rounded,
++          );
++
++        case PeerSyncAction.speed:
++          setState(() => _speed = cmd.rate);
++          _player.setRate(cmd.rate);
++          showToast(
++            context,
++            Text('${cmd.friendName} set speed to ${_speedLabel(cmd.rate)}', style: const TextStyle(fontSize: 13)),
++            icon: Icons.speed_rounded,
++          );
++
++        case PeerSyncAction.buffering:
++          if (cmd.buffering) {
++            _player.pause();
++            setState(() => _peerStatusBanner = cmd.label ?? 'Waiting for ${cmd.friendName} to buffer…');
++          } else {
++            if ((_position.value - target).abs() > const Duration(milliseconds: 1000)) _seekTo(target);
++            setState(() => _peerStatusBanner = null);
++            _player.play();
++          }
++
++        case PeerSyncAction.heartbeat:
++          if (_started && !_buffering) {
++            if ((_speed - cmd.rate).abs() > 0.01) {
++              setState(() => _speed = cmd.rate);
++              _player.setRate(cmd.rate);
++            }
++            if ((_position.value - target).abs() > const Duration(milliseconds: 1800)) {
++              _seekTo(target);
++            }
++          }
++
++        case PeerSyncAction.episode:
++          if (cmd.episode != null) {
++            _peerReadySent = false;
++            final nextEp = PlayerEpisode(
++              season: cmd.season ?? (widget.media.anime ? 0 : (_ep?.season ?? 1)),
++              number: cmd.episode!,
++              name: cmd.episodeName,
++            );
++            setState(() {
++              _ep = nextEp;
++              _peerStatusBanner = 'Loading ${nextEp.code} to sync with ${cmd.friendName}…';
++            });
++            _resumeOverride = Duration.zero;
++            unawaited(_loadAndPlay());
++          }
++
++        case PeerSyncAction.leave:
++          _peerGoTimer?.cancel();
++          setState(() => _peerStatusBanner = null);
++          showToast(
++            context,
++            Text(cmd.label ?? '${cmd.friendName} left the watch session', style: const TextStyle(fontSize: 13)),
++            icon: Icons.people_outline_rounded,
++          );
++      }
++    } finally {
++      _applyingPeerSync = false;
++    }
++  }
++
    void _pipChanged() {
      if (mounted) setState(() {});
      unawaited(_applyShape()); // (a small window shows the whole picture)
-@@ -1773,12 +1843,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1773,12 +2117,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// Linux, where the app window itself becomes the small player, the video with a few controls.
    Widget _pipView() {
      final video = pz.VyseVideo(key: _videoKey, player: _player);
@@ -4690,7 +8575,7 @@ index 4111547..b85e6af 100644
            const SingleActivator(LogicalKeyboardKey.space): _togglePause,
          },
          child: Focus(
-@@ -1789,6 +1882,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1789,6 +2156,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -4713,7 +8598,7 @@ index 4111547..b85e6af 100644
    Future<void> _enterPip() async {
      setState(() {
        _panel = false;
-@@ -1927,9 +2036,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1927,9 +2310,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _resumeAt = _resumeOverride ??
          (saved != null && saved.season == ep?.season && saved.episode == ep?.number && saved.fraction < WatchProgress.finishedAt ? saved.position : null);
      _resumeOverride = null;
@@ -4746,11 +8631,21 @@ index 4111547..b85e6af 100644
      _autoOffset = null;
      if (_restoreSub != null && _restoreSub!['off'] != true) {
        _subOffset = saved!.subDelay;
-@@ -1939,9 +2069,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1939,9 +2343,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _player.stop();
      _subPath = null;
      _autoSyncStop();
 +    _contentWarningTimer?.cancel();
++    if (_loadId > 1 && ep != null && !_applyingPeerSync && PeerFriendsService.instance.activeSession.value != null) {
++      _peerReadySent = false;
++      _peerStatusBanner = 'Waiting for ${PeerFriendsService.instance.activeSession.value!.friendName} to load ${ep.code}…';
++      unawaited(PeerFriendsService.instance.sendEpisodeChange(
++        media: widget.media,
++        season: ep.season,
++        episode: ep.number,
++        episodeName: ep.name,
++      ));
++    }
      setState(() {
        _loadingSources = true;
        _started = false;
@@ -4759,7 +8654,7 @@ index 4111547..b85e6af 100644
        _error = null;
        _failure = null;
        _loadNote = null;
-@@ -1962,6 +2095,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1962,6 +2379,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _cues = const [];
        _subsLoading = true;
      });
@@ -4772,7 +8667,7 @@ index 4111547..b85e6af 100644
      _animeStreams.clear();
      _addonSubs = const [];
      _siteSubs = const [];
-@@ -2000,12 +2139,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2000,12 +2423,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      final host = _follower ? WatchParty.state.value : null;
      final theirs = filmSourcesFrom(host?.sources ?? const []);
      _hostOrder = theirs.isNotEmpty;
@@ -4793,7 +8688,7 @@ index 4111547..b85e6af 100644
        dash: _notMpv || !Platform.isLinux,
        onChange: () {
          if (mounted && id == _loadId) setState(() {});
-@@ -2015,8 +2161,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2015,8 +2445,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _wanted = null;
      // One source at a time: the first link that plays is used, and nothing else is asked
      // unless you pick another source from the menu.
@@ -4804,7 +8699,7 @@ index 4111547..b85e6af 100644
      if (!mounted || id != _loadId) return;
      if (!_userPicked) {
        if (hit == null) {
-@@ -2101,6 +2247,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2101,6 +2531,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _playSource(src, at: room != null && room.now > 5 ? Duration(milliseconds: (room.now * 1000).round()) : _resumeAt);
      if (!mounted || id != _loadId) return true;
      _watchShared(url, id);
@@ -4812,7 +8707,7 @@ index 4111547..b85e6af 100644
      if (subs == null) {
        _fetchAddonSubs(id);
        _useAnimeExtras(src, id);
-@@ -2230,7 +2377,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2230,7 +2661,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _addonSubtitles(_ep).then((l) {
        if (!mounted || id != _loadId || l.isEmpty) return;
        _addonSubs = l;
@@ -4823,7 +8718,7 @@ index 4111547..b85e6af 100644
      });
      _fetchSiteSubs(id);
    }
-@@ -2410,6 +2559,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2410,6 +2843,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        }
      }
      if (!AppSettings.autoSubtitles.value || _subsChosen || _follower || id != _loadId) return;
@@ -4832,7 +8727,7 @@ index 4111547..b85e6af 100644
      if (_activeSubTrack?.provider == 'Built in') return;
      final mine = sub.inLanguage(_builtIn, sub.preferredLang());
      final pick = mine.where((t) => !t.release.contains('Forced')).firstOrNull ?? mine.firstOrNull;
-@@ -2712,6 +2863,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2712,6 +3147,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      });
      await _playSource(src, at: _resumeAt);
      if (!mounted || id != _loadId) return;
@@ -4840,7 +8735,7 @@ index 4111547..b85e6af 100644
      if (widget.anime != null) {
        // the anime servers' subtitles (MegaPlay, ReCloud…) and your addons', together
        _fetchAddonSubs(id);
-@@ -2907,6 +3059,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2907,6 +3343,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    bool get _films => widget.server == null && _pick == null && widget.anime == null;
  
@@ -4893,7 +8788,7 @@ index 4111547..b85e6af 100644
    /// The other languages the source that's playing has, each on a link of its own (VidBolt can
    /// have twenty): one row per language, on the first of its links that hasn't failed. Movy's
    /// dubbed servers have their own rows.
-@@ -2940,32 +3138,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2940,32 +3422,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      return null;
    }
  
@@ -4970,14 +8865,14 @@ index 4111547..b85e6af 100644
 +    }
 +
 +    found ??= await raceBatch(order.primary);
-+    if (!mounted || id != _loadId || _userPicked) return;
-+    found ??= await raceBatch(order.fallback);
      if (!mounted || id != _loadId || _userPicked) return;
++    found ??= await raceBatch(order.fallback);
++    if (!mounted || id != _loadId || _userPicked) return;
 +
      if (found == null) {
        setState(() {
          _loadingSources = false;
-@@ -2976,31 +3205,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2976,31 +3489,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      setState(() {
        _loadingSources = false;
@@ -5035,7 +8930,7 @@ index 4111547..b85e6af 100644
    }
  
    int _subsSweep = -1; // the load whose subtitle servers were asked
-@@ -3027,10 +3265,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3027,10 +3549,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _subsSweep = id;
        unawaited(_sweepSubtitles(id));
      }
@@ -5057,7 +8952,7 @@ index 4111547..b85e6af 100644
        for (final t in _animeStreams[name]?.subtitles ?? const <sub.SubtitleTrack>[]) {
          if (seen.add(t.url)) all.add(t);
        }
-@@ -3045,13 +3292,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3045,13 +3576,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _loadSubtitles(id, all);
    }
  
@@ -5076,7 +8971,7 @@ index 4111547..b85e6af 100644
      if (found == null) {
        showToast(
          context,
-@@ -3068,6 +3316,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3068,6 +3600,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _source = i;
        });
        await _playSource(found, at: _resumeAt);
@@ -5085,7 +8980,7 @@ index 4111547..b85e6af 100644
        _useAnimeExtras(found, id);
      } else {
        _pickSource(i);
-@@ -3075,10 +3325,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3075,10 +3609,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    /// A server picked from the Sources list or a dubbed audio row, by name.
@@ -5098,7 +8993,7 @@ index 4111547..b85e6af 100644
      } else {
        final l = _session?.links.where((x) => x.source.scraper == null && x.name == name).firstOrNull;
        if (l != null) _tapLink(l);
-@@ -3152,6 +3402,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3152,6 +3686,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    int _subsPicked = -1; // the load whose subtitle was picked automatically
@@ -5106,7 +9001,7 @@ index 4111547..b85e6af 100644
  
    void _loadSubtitles(int id, List<sub.SubtitleTrack> tracks) {
      try {
-@@ -3160,21 +3411,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3160,21 +3695,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _subtitleTracks = _withStreamSubs(tracks);
          _subsLoading = false;
        });
@@ -5151,7 +9046,7 @@ index 4111547..b85e6af 100644
          }
        }
      } catch (_) {}
-@@ -3185,9 +3448,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3185,9 +3732,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// is picked (by you, or by a newer load). It used to try the first only, and one link that
    /// failed left a film with no subtitles while others in your language were in the list (which
    /// file comes first changes with which sites answered in time).
@@ -5163,7 +9058,7 @@ index 4111547..b85e6af 100644
      sub.SubtitleTrack? first;
      var tried = 0;
      for (final t in order) {
-@@ -3262,7 +3525,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3262,7 +3809,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      if (_isBuiltIn(url)) return; // waits for the file's own tracks (_pickBuiltIn)
      _restoreSub = null;
@@ -5181,7 +9076,7 @@ index 4111547..b85e6af 100644
      final track = listed ??
          sub.SubtitleTrack(
            id: '${r['id'] ?? url}',
-@@ -3275,7 +3547,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3275,7 +3831,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            translated: r['translated'] == true,
          );
      _subsChosen = true;
@@ -5190,7 +9085,7 @@ index 4111547..b85e6af 100644
      if (!mounted || id != _loadId || _activeSubTrack != null) return;
      // gone from where it came from: Settings' default, at no delay
      _subsChosen = false;
-@@ -3348,6 +3620,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3348,6 +3904,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            '${cues.isEmpty ? '' : ' from ${cues.first.start.toStringAsFixed(1)}s to ${cues.last.end.toStringAsFixed(1)}s'}, starts "${SubLog.clip(content, 50)}"');
        if (cues.isEmpty) SubLog.line('  WARNING: no lines could be read from it');
        final path = await _writeSub(track, content);
@@ -5201,7 +9096,7 @@ index 4111547..b85e6af 100644
        _subPath = path;
        _subRetried = null;
        final mpv = _player;
-@@ -3357,9 +3633,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3357,9 +3917,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          SubLog.line('  handed to ${_tvPlayer ? "the TV's player" : 'Media3'}: ${path.split(Platform.pathSeparator).last}');
        } else {
          await mpv.setProperty('sub-files', path);
@@ -5220,7 +9115,7 @@ index 4111547..b85e6af 100644
        }
        if (mounted) setState(() { _activeSubTrack = track; _subtitle = track.language; _cues = cues; });
        _autoSyncStart();
-@@ -4033,12 +4315,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4033,12 +4599,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _poke();
    }
  
@@ -5281,7 +9176,7 @@ index 4111547..b85e6af 100644
      final session = _session, l = _playingLink;
      if (session == null || l == null || l.stream != src) return false;
      session.giveUp(l, wholeSource: busy);
-@@ -4077,6 +4405,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4077,6 +4689,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        final session = _session, l = _playingLink, id = _loadId;
        // the best source was a dead link (a torrent is still finding peers, so it's left be)
        if (mounted && _pick != null && _torrent == null && seq == _openSeq && _player.state.duration == Duration.zero && _nextBest(id)) return;
@@ -5292,7 +9187,23 @@ index 4111547..b85e6af 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -4549,6 +4881,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4421,7 +5037,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+       if (s.kind == SegmentKind.credits && !widget.media.isTv && !widget.embedded) _leave();
+       return;
+     }
+-    _seek(end);
++    _peerSyncSend(
++      PeerSyncAction.skip,
++      position: end.inMilliseconds / 1000,
++      playing: _playing,
++      label: 'skipped ${s.kind.name}',
++    );
++    _seekTo(end);
++    _partyReport(position: end);
+   }
+ 
+   /// The next episode is offered in two places. Over the credits, as their skip button, unless
+@@ -4549,6 +5172,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                  key: ValueKey('${next.season}/${next.number}'),
                  label: episodeLabel(next.season, next.number),
                  auto: _upNextAtEnd,
@@ -5300,7 +9211,21 @@ index 4111547..b85e6af 100644
                  onPlay: () => _goTo(next, next: true),
                ),
        ),
-@@ -5112,6 +5445,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4998,7 +5622,13 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+       WatchParty.skipWaiting();
+     }
+     if (!_playing) AudioFocus.claim(this, _player.pause);
++    final willPlay = !_playing;
+     _player.playOrPause();
++    _peerSyncSend(
++      willPlay ? PeerSyncAction.play : PeerSyncAction.pause,
++      position: _position.value.inMilliseconds / 1000,
++      playing: willPlay,
++    );
+   }
+ 
+   /// Double-click is worked out by hand: a GestureDetector onDoubleTap holds every click on the
+@@ -5112,6 +5742,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (_zoom != 100) '$_zoom%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
@@ -5317,7 +9242,7 @@ index 4111547..b85e6af 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5161,6 +5504,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5161,6 +5801,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        bindings: _typing
            ? {const SingleActivator(LogicalKeyboardKey.escape): _keys.requestFocus}
            : {
@@ -5325,7 +9250,7 @@ index 4111547..b85e6af 100644
          // Back: Escape, a remote's Back, a controller's B. Held, it is still one Back. (With
          // a D-pad on a room's tile, Back is the room's: the tile does nothing with it.)
          if (!(_tile && dpadNow)) ...{
-@@ -5307,6 +5651,17 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5307,6 +5948,77 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                        videoHeight: _videoH,
                      ),
                    ),
@@ -5340,10 +9265,70 @@ index 4111547..b85e6af 100644
 +                      compact: phone,
 +                    ),
 +                  ),
++                // Live Watch Together sync banner (waiting to load / starting together / buffering).
++                if (!widget.mini && !pz.Pip.active.value && _peerStatusBanner != null)
++                  Positioned(
++                    top: top + (phone ? 18 : 24),
++                    left: 0,
++                    right: 0,
++                    child: IgnorePointer(
++                      child: Center(
++                        child: Container(
++                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
++                          decoration: BoxDecoration(
++                            color: const Color(0xDC0B0D14),
++                            borderRadius: BorderRadius.circular(999),
++                            border: Border.all(color: VyseColors.accent.withValues(alpha: .55)),
++                            boxShadow: [
++                              BoxShadow(
++                                color: Colors.black.withValues(alpha: .5),
++                                blurRadius: 16,
++                                offset: const Offset(0, 4),
++                              ),
++                            ],
++                          ),
++                          child: Row(
++                            mainAxisSize: MainAxisSize.min,
++                            children: [
++                              SizedBox(
++                                width: 13,
++                                height: 13,
++                                child: CircularProgressIndicator(strokeWidth: 2, color: VyseColors.accent),
++                              ),
++                              const SizedBox(width: 9),
++                              Text(
++                                _peerStatusBanner!,
++                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Colors.white),
++                              ),
++                            ],
++                          ),
++                        ),
++                      ),
++                    ),
++                  ),
++                // Right-edge hover Friends & Watch Together drawer.
++                if (!widget.mini && !pz.Pip.active.value && !widget.embedded)
++                  Positioned(
++                    top: 0,
++                    bottom: 0,
++                    right: 0,
++                    child: FriendsEdgeDrawer(
++                      title: widget.media.title,
++                      episodeCode: _ep?.code,
++                      position: _position,
++                      compact: phone,
++                      onAskFriend: _askFriendToWatch,
++                      onSyncNow: _forcePeerSyncNow,
++                      onLeaveSession: () {
++                        unawaited(PeerFriendsService.instance.leaveWatchSession());
++                        if (mounted) setState(() => _peerStatusBanner = null);
++                      },
++                    ),
++                  ),
                  // Top: back, and the room's and the lock's buttons.
                  _fade(
                    Align(
-@@ -5322,6 +5677,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5322,6 +6034,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                            _IconBtn(icon: Icons.keyboard_arrow_down_rounded, tooltip: 'Minimize: keep watching in a small window (M)', size: 28, onTap: _minimize),
                          const Spacer(),
                          if (widget.party) const _VoiceButtons(),
@@ -5356,7 +9341,7 @@ index 4111547..b85e6af 100644
                          if (_touch) _IconBtn(icon: Icons.lock_open_rounded, tooltip: 'Lock', onTap: () => _setLocked(true)),
                        ])),
                      ),
-@@ -5397,6 +5758,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5397,6 +6115,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -5366,7 +9351,7 @@ index 4111547..b85e6af 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5452,6 +5816,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +6173,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -5374,7 +9359,7 @@ index 4111547..b85e6af 100644
                        ),
                      ),
                    ),
-@@ -5598,6 +5963,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5598,6 +6320,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                              episode: _upNext!,
                              auto: _upNextAtEnd,
                              compact: phone,
@@ -5382,7 +9367,7 @@ index 4111547..b85e6af 100644
                              onPlay: () {
                                final next = _upNext;
                                if (next != null) _goTo(next, next: true);
-@@ -5719,6 +6085,228 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5719,6 +6442,228 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -5611,7 +9596,7 @@ index 4111547..b85e6af 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5796,6 +6384,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6741,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -5619,7 +9604,7 @@ index 4111547..b85e6af 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5818,38 +6407,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6764,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -5659,7 +9644,15 @@ index 4111547..b85e6af 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5988,6 +6546,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5879,6 +6794,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         setState(() => _speed = s);
+         _player.setRate(s);
+         _partyReport();
++        _peerSyncSend(PeerSyncAction.speed, position: _position.value.inMilliseconds / 1000, playing: _playing, rate: s);
+       },
+     ),
+     _Tab.more => MorePane(
+@@ -5988,6 +6904,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
@@ -5667,7 +9660,7 @@ index 4111547..b85e6af 100644
      // (in the card it is reached from More, and goes back to it; a TV has a key for it)
      _Tab.info => InfoPane(report: _report, onRefresh: () => unawaited(_refreshReport()), onBack: tvMenus ? null : () => setState(() => _tab = _Tab.more)),
    };
-@@ -6713,9 +7272,10 @@ class _MiniWindowState extends State<_MiniWindow> {
+@@ -6713,9 +7630,10 @@ class _MiniWindowState extends State<_MiniWindow> {
  /// itself after [upNextWait] with autoplay on, like the full-size card (the ring round its icon
  /// is the wait).
  class _MiniNext extends StatefulWidget {
@@ -5679,7 +9672,7 @@ index 4111547..b85e6af 100644
    final VoidCallback onPlay;
  
    @override
-@@ -6724,7 +7284,7 @@ class _MiniNext extends StatefulWidget {
+@@ -6724,7 +7642,7 @@ class _MiniNext extends StatefulWidget {
  
  class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixin {
    // a clock, not a flourish: it keeps its length where animations are cut short (core/lean.dart)
@@ -5688,7 +9681,7 @@ index 4111547..b85e6af 100644
  
    @override
    void initState() {
-@@ -6738,6 +7298,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
+@@ -6738,6 +7656,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
    @override
    void didUpdateWidget(_MiniNext old) {
      super.didUpdateWidget(old);
@@ -6576,10 +10569,10 @@ index f8eefd9..32bbf67 100644
  // the menu bar, the title bar and the Dock all stay out of the way until the pointer goes to
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..b23ea18
+index 0000000..7d18051
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,1524 @@
+@@ -0,0 +1,1773 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
 +import 'package:flutter_test/flutter_test.dart';
@@ -6591,9 +10584,12 @@ index 0000000..b23ea18
 +import 'package:vyse_tv/data/catalog/discover.dart';
 +import 'package:vyse_tv/data/catalog/franchise.dart';
 +import 'package:vyse_tv/data/catalog/tmdb.dart';
++import 'package:vyse_tv/data/party/peer_crypto.dart';
++import 'package:vyse_tv/data/party/peer_friends.dart';
 +import 'package:vyse_tv/data/subtitles/subtitles.dart' as sub;
 +import 'package:vyse_tv/dpad/gamepad_service.dart';
 +import 'package:vyse_tv/screens/player/content_warning_overlay.dart';
++import 'package:vyse_tv/screens/player/friends_edge_drawer.dart';
 +import 'package:vyse_tv/screens/player/player_chrome.dart';
 +import 'package:vyse_tv/screens/player/player_episodes.dart';
 +import 'package:vyse_tv/screens/player/player_menus.dart';
@@ -8103,6 +12099,252 @@ index 0000000..b23ea18
 +      expect(pressedSecond, 1);
 +    });
 +  });
++
++  group('Private Friends, E2E Encrypted Chat & Watch Together Sync', () {
++    test('PeerCrypto performs ECDH P-256 + AES-256-GCM and rejects tampering or wrong keys', () {
++      final david = PeerCrypto.generateKeyPair();
++      final alex = PeerCrypto.generateKeyPair();
++      final eve = PeerCrypto.generateKeyPair();
++
++      final keyA = PeerCrypto.deriveSharedAesKey(david.privateKey, alex.publicKey);
++      final keyB = PeerCrypto.deriveSharedAesKey(alex.privateKey, david.publicKey);
++      final keyEve = PeerCrypto.deriveSharedAesKey(eve.privateKey, alex.publicKey);
++      expect(keyA, equals(keyB));
++      expect(keyA, isNot(equals(keyEve)));
++
++      final topicA = PeerCrypto.derivePairTopic(david.privateKey, alex.publicKey);
++      final topicB = PeerCrypto.derivePairTopic(alex.privateKey, david.publicKey);
++      expect(topicA, equals(topicB));
++      expect(PeerCrypto.safetyCode(david.publicKey, alex.publicKey), equals(PeerCrypto.safetyCode(alex.publicKey, david.publicKey)));
++
++      final payload = {'type': 'chat', 'text': 'Top secret movie night'};
++      final ct1 = PeerCrypto.encryptJson(payload, keyA);
++      final ct2 = PeerCrypto.encryptJson(payload, keyA);
++      expect(ct1, isNot(equals(ct2))); // fresh random nonce each time
++      expect(ct1.contains('Top secret'), isFalse);
++
++      expect(PeerCrypto.decryptJson(ct1, keyB), equals(payload));
++      expect(PeerCrypto.decryptJson(ct1, keyEve), isNull);
++
++      // Tampering a byte must fail GCM authentication
++      final tamperedBytes = PeerCrypto.decodeBase64Url(ct1);
++      tamperedBytes[tamperedBytes.length - 1] ^= 0xff;
++      expect(PeerCrypto.decryptJson(PeerCrypto.encodeBase64Url(tamperedBytes), keyB), isNull);
++
++      // Friend code round-trip
++      final code = PeerCrypto.encodeFriendCode(name: 'David', publicKey: david.publicKey);
++      final parsed = PeerCrypto.parseFriendCode(code);
++      expect(parsed, isNotNull);
++      expect(parsed!.name, 'David');
++      expect(parsed.publicKey, equals(david.publicKey));
++      expect(PeerCrypto.parseFriendCode('invalid-code'), isNull);
++    });
++
++    test('Two peers exchange encrypted friend requests, persistent chat, 12:34 invite, Ready-Barrier, skip intro, buffering, and episode switch', () async {
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++
++      final bus = _InMemoryPeerBus();
++      final david = PeerFriendsService(transport: bus.createClient(), storagePrefix: 'test_david');
++      final alex = PeerFriendsService(transport: bus.createClient(), storagePrefix: 'test_alex');
++      addTearDown(() {
++        david.dispose();
++        alex.dispose();
++      });
++
++      await david.initialize();
++      await alex.initialize();
++      await david.setDisplayName('David');
++      await alex.setDisplayName('Alex');
++
++      // 1. Alex adds David via David's Friend Code -> David receives encrypted request & accepts
++      final addRes = await alex.addFriendByCode(david.myFriendCode);
++      expect(addRes.ok, isTrue);
++      expect(david.friends.value.length, 1);
++      expect(david.friends.value.first.status, PeerFriendStatus.incoming);
++      expect(david.friends.value.first.name, 'Alex');
++
++      await david.acceptFriend(alex.myPeerId);
++      expect(david.friends.value.first.status, PeerFriendStatus.accepted);
++      expect(alex.friends.value.first.status, PeerFriendStatus.accepted);
++
++      // 2. End-to-end encrypted chat (relay never sees plaintext) + persistence
++      await alex.sendChatMessage(david.myPeerId, 'Secret hello from Alex!');
++      expect(bus.wireLog.any((raw) => raw.contains('Secret hello')), isFalse);
++      expect(david.messages.value[alex.myPeerId]?.last.text, 'Secret hello from Alex!');
++      expect(david.friends.value.first.unread, 1);
++
++      // Simulate David reopening the app: friend list & messages persist cleanly
++      final davidReloaded = PeerFriendsService(transport: bus.createClient(), storagePrefix: 'test_david');
++      addTearDown(davidReloaded.dispose);
++      await davidReloaded.initialize();
++      expect(davidReloaded.friends.value.first.name, 'Alex');
++      expect(davidReloaded.messages.value[alex.myPeerId]?.last.text, 'Secret hello from Alex!');
++
++      // 3. David asks Alex to watch Friday the 13th at 12:34 (754s)
++      final davidCmds = <PeerSyncCommand>[];
++      final alexCmds = <PeerSyncCommand>[];
++      final subD = david.syncCommands.listen(davidCmds.add);
++      final subA = alex.syncCommands.listen(alexCmds.add);
++      addTearDown(() async {
++        await subD.cancel();
++        await subA.cancel();
++      });
++
++      const movie = Media(id: 4488, title: 'Friday the 13th', isTv: false, year: '1980');
++      await david.sendWatchInvite(friendId: alex.myPeerId, media: movie, positionSeconds: 754);
++
++      final invite = alex.incomingInvite.value;
++      expect(invite, isNotNull);
++      expect(invite!.fromName, 'David');
++      expect(invite.media.title, 'Friday the 13th');
++      expect(invite.formattedPosition, '12:34');
++
++      // 4. Alex presses Yes -> David waits -> Alex finishes loading & sends Ready -> BOTH get GO at 754s
++      await alex.acceptIncomingInvite(invite);
++      await Future<void>.delayed(Duration.zero);
++      expect(david.activeSession.value?.phase, PeerSyncPhase.waitingForFriend);
++      expect(davidCmds.any((c) => c.action == PeerSyncAction.pause), isTrue);
++
++      await alex.notifyPlayerReady(754);
++      await Future<void>.delayed(Duration.zero);
++      expect(david.activeSession.value?.phase, PeerSyncPhase.synced);
++      expect(alex.activeSession.value?.phase, PeerSyncPhase.synced);
++      expect(davidCmds.any((c) => c.action == PeerSyncAction.go && c.position == 754), isTrue);
++      expect(alexCmds.any((c) => c.action == PeerSyncAction.go && c.position == 754), isTrue);
++
++      // 5. Bidirectional sync: Alex skips intro -> David receives skip command
++      await alex.sendSyncAction(action: PeerSyncAction.skip, position: 842, playing: true, label: 'skipped intro');
++      await Future<void>.delayed(Duration.zero);
++      expect(davidCmds.last.action, PeerSyncAction.skip);
++      expect(davidCmds.last.position, 842);
++      expect(davidCmds.last.label, 'skipped intro');
++
++      // 6. Buffering auto-wait
++      await alex.sendBuffering(buffering: true, position: 850);
++      await Future<void>.delayed(Duration.zero);
++      expect(davidCmds.last.action, PeerSyncAction.buffering);
++      expect(davidCmds.last.buffering, isTrue);
++
++      // 7. Episode switch sync
++      const show = Media(id: 1396, title: 'Breaking Bad', isTv: true);
++      await david.sendEpisodeChange(media: show, season: 1, episode: 2, episodeName: "Cat's in the Bag...");
++      await Future<void>.delayed(Duration.zero);
++      expect(alexCmds.last.action, PeerSyncAction.episode);
++      expect(alexCmds.last.season, 1);
++      expect(alexCmds.last.episode, 2);
++    });
++
++    testWidgets('FriendsEdgeDrawer expands from center-right and triggers Ask at live timestamp', (tester) async {
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++
++      final svc = PeerFriendsService.instance;
++      final alexKp = PeerCrypto.generateKeyPair();
++      final alexFriend = PeerFriend(
++        peerId: alexKp.peerId,
++        name: 'Alex',
++        publicKeyB64: alexKp.publicKeyB64,
++        status: PeerFriendStatus.accepted,
++        addedAtMs: DateTime.now().millisecondsSinceEpoch,
++        lastSeenMs: DateTime.now().millisecondsSinceEpoch,
++      );
++      final prevFriends = svc.friends.value;
++      svc.friends.value = [alexFriend];
++      addTearDown(() => svc.friends.value = prevFriends);
++
++      final pos = ValueNotifier<Duration>(const Duration(minutes: 12, seconds: 34));
++      addTearDown(pos.dispose);
++      PeerFriend? asked;
++
++      await tester.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            backgroundColor: Colors.black,
++            body: Stack(
++              children: [
++                Positioned(
++                  top: 0,
++                  bottom: 0,
++                  right: 0,
++                  child: FriendsEdgeDrawer(
++                    title: 'Friday the 13th',
++                    position: pos,
++                    onAskFriend: (f) async => asked = f,
++                    onSyncNow: () {},
++                    onLeaveSession: () {},
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++
++      // Tap the center-right pull tab to expand the Friends drawer
++      await tester.tap(find.byIcon(Icons.people_alt_rounded));
++      await tester.pumpAndSettle();
++
++      expect(find.text('Watch with Friends'), findsOneWidget);
++      expect(find.text('12:34'), findsOneWidget);
++      expect(find.text('Alex'), findsOneWidget);
++
++      await tester.tap(find.text('Ask'));
++      await tester.pumpAndSettle();
++      expect(asked?.peerId, alexFriend.peerId);
++    });
++  });
++}
++
++class _InMemoryPeerBus {
++  final _clients = <_InMemoryPeerTransport>[];
++  final wireLog = <String>[];
++
++  PeerTransport createClient() {
++    final c = _InMemoryPeerTransport(this);
++    _clients.add(c);
++    return c;
++  }
++
++  void _broadcast(String topic, String body) {
++    wireLog.add(body);
++    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
++    for (final c in _clients.toList()) {
++      c._deliver(topic, body, nowSec);
++    }
++  }
++}
++
++class _InMemoryPeerTransport implements PeerTransport {
++  _InMemoryPeerTransport(this._bus);
++  final _InMemoryPeerBus _bus;
++  Set<String> _topics = const {};
++  void Function(String topic, String body, int timeSec)? _onMessage;
++
++  @override
++  Future<void> publish(String topic, String body, {required bool cache}) async {
++    _bus._broadcast(topic, body);
++  }
++
++  @override
++  void subscribe(
++    Set<String> topics, {
++    required int sinceEpochSec,
++    required void Function(String topic, String body, int timeSec) onMessage,
++  }) {
++    _topics = Set<String>.from(topics);
++    _onMessage = onMessage;
++  }
++
++  void _deliver(String topic, String body, int timeSec) {
++    if (_topics.contains(topic)) _onMessage?.call(topic, body, timeSec);
++  }
++
++  @override
++  void dispose() {
++    _bus._clients.remove(this);
++  }
 +}
 diff --git a/windows/runner/flutter_window.cpp b/windows/runner/flutter_window.cpp
 index 087b8d9..31031c8 100644
