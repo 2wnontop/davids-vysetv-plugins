@@ -481,7 +481,7 @@ index a8419ad..9abf068 100644
  
  const _card = '''
 diff --git a/lib/data/app_settings.dart b/lib/data/app_settings.dart
-index 385103e..6a656f9 100644
+index 385103e..3201a76 100644
 --- a/lib/data/app_settings.dart
 +++ b/lib/data/app_settings.dart
 @@ -115,6 +115,18 @@ class AppSettings {
@@ -513,7 +513,16 @@ index 385103e..6a656f9 100644
    static final autoplayBest = Setting<bool>('play.autoplayBest', false);
    // Your own order for it (AutoplayOrder): its steps as JSON, '' for the built-in order; and
    // whether something outside your steps may play when none of them has a source
-@@ -290,14 +305,14 @@ class AppSettings {
+@@ -216,6 +231,8 @@ class AppSettings {
+   static final renderer = Setting<String>('device.renderer', '');
+   // The picture's shape on this screen: 'fit', 'fill' or 'stretch' (screens/player/picture_shape.dart).
+   static final pictureShape = Setting<String>('device.shape', 'fit');
++  // Video brightness for episodes and movies on this device (50%–200%, 100% = normal).
++  static final videoBrightness = Setting<int>('device.brightness', 100);
+   // A phone or tablet: the player turns the screen sideways as it opens (off: it goes the way
+   // the device is held)
+   static final playSideways = Setting<bool>('device.playSideways', true);
+@@ -290,14 +307,14 @@ class AppSettings {
    static List<Setting<Object?>> get _all => [
          displayName, avatarUrl, avatarLabel, themeId, themeMode, themeStyle, phoneNav, uiScale, navOrder, navOff,
          homeCards, homeCardSize, homeHero, homeCategories, homeLogos, homeNames,
@@ -523,14 +532,15 @@ index 385103e..6a656f9 100644
          subtitleLanguage, autoSyncSubtitles, subtitleSize, subtitleColor,
          subtitleBackground, subtitleFont, subtitleBold, subtitleItalic, subtitleBackColor, subtitleOutline, subtitleOutlineColor,
          subtitleShadow, subtitleShadowColor, subtitleBlur, subtitleSpacing, subtitleTop, subtitleLift, subtitleOnPicture, subtitleAss,
-         audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, volumeLevelling,
+-        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, playSideways, autoPip, volumeLevelling,
++        audioDelayMs, audioPassthrough, audioChannels, hdrOutput, matchRefreshRate, playerEngine, mpvHandOver, tvConverter, videoDecoding, leanMotion, frameTiming, renderer, pictureShape, videoBrightness, playSideways, autoPip, volumeLevelling,
          upscaler, ambientLight, partyLibrary, musicAutoplay, debridProvider, debridOn, updateAuto, updateSkipped, addonsRefreshed,
 -        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio,
 +        torrentMemory, torrentPreload, torrentConnections, torrentUpload, torrentTrackers, publicTrackers, myListGrid, myListSort, partyMembers, partySounds, partyMuted, animeAdult, animeAudio, animePreferredServer, animeCaptionProvider, filmPreferredServer, filmAudio, filmSubtitleSource,
          usenetAllowPrivate, usenetSearchUserAgent, usenetDownloadUserAgent, usenetFallback, usenetFallbackMax, usenetHoleFilling, usenetMaxMissing,
          usenetMaxConsecutiveMissing, usenetPrefetch, usenetCacheNzb, usenetFastMkv, usenetFastNzb, usenetPrewarm, usenetProfile, usenetReadAhead, usenetMaxConnections,
          dns, dnsUrl, discord, discordTitles,
-@@ -309,6 +324,10 @@ class AppSettings {
+@@ -309,6 +326,13 @@ class AppSettings {
        final v = p.get(s.key);
        if (v != null && (s.fallback == null || v.runtimeType == s.fallback.runtimeType)) s.value = v;
      }
@@ -538,10 +548,13 @@ index 385103e..6a656f9 100644
 +    if (autoNextSeconds.value < 3 || autoNextSeconds.value > 60) {
 +      autoNextSeconds.set(autoNextSeconds.value.clamp(3, 60));
 +    }
++    if (videoBrightness.value < 50 || videoBrightness.value > 200) {
++      videoBrightness.set(videoBrightness.value.clamp(50, 200));
++    }
    }
  
    static void _save(String key, Object? v) {
-@@ -341,6 +360,7 @@ class AppSettings {
+@@ -341,6 +365,7 @@ class AppSettings {
      var v = data['v'];
      if (v is double && s.fallback is int) v = v.toInt();
      try {
@@ -4082,6 +4095,53 @@ index 32fc623..1e3cee2 100644
                      ),
                    ),
                  );
+diff --git a/lib/mpv/player/player.dart b/lib/mpv/player/player.dart
+index c34439d..eaa4dc6 100644
+--- a/lib/mpv/player/player.dart
++++ b/lib/mpv/player/player.dart
+@@ -373,6 +373,10 @@ abstract class Player {
+   /// no-op here and zoom via the `video-zoom` property.
+   Future<void> setVideoZoom(double scale);
+ 
++  /// Apply video brightness (50%–200%, 100% = normal) to the native display layer on macOS.
++  /// Other mpv backends use mpv's native `brightness` and `gamma` properties.
++  Future<void> setVideoBrightness(double percent);
++
+   /// Aggregated native playback stats (codecs, dimensions, dropped frames…).
+   ///
+   /// Returns an empty map on backends without native stats aggregation;
+diff --git a/lib/mpv/player/player_base.dart b/lib/mpv/player/player_base.dart
+index f19c26b..6b8be98 100644
+--- a/lib/mpv/player/player_base.dart
++++ b/lib/mpv/player/player_base.dart
+@@ -1346,6 +1346,10 @@ abstract class PlayerBase with PlayerStreamControllersMixin, VyseExtrasMixin imp
+   // ignore: no-empty-block - base no-op, non-Apple mpv zooms via the video-zoom property
+   Future<void> setVideoZoom(double scale) async {}
+ 
++  @override
++  // ignore: no-empty-block - base no-op, non-macOS mpv adjusts brightness via mpv properties
++  Future<void> setVideoBrightness(double percent) async {}
++
+   @override
+   Future<Map<String, dynamic>> getStats() async => const {};
+ 
+diff --git a/lib/mpv/player/player_native.dart b/lib/mpv/player/player_native.dart
+index 59798cd..15d35fc 100644
+--- a/lib/mpv/player/player_native.dart
++++ b/lib/mpv/player/player_native.dart
+@@ -1364,6 +1364,12 @@ class PlayerNative extends PlayerBase {
+     await invoke('setVideoZoom', {'scale': scale});
+   }
+ 
++  @override
++  Future<void> setVideoBrightness(double percent) async {
++    if (_nativeCoreUnavailable || audioOnly || !Platform.isMacOS || !initialized) return;
++    await invoke('setVideoBrightness', {'percent': percent});
++  }
++
+   @override
+   Future<bool> setVideoFrameRate(
+     double fps,
 diff --git a/lib/screens/anime/anime_page.dart b/lib/screens/anime/anime_page.dart
 index 97e0243..a8ccd51 100644
 --- a/lib/screens/anime/anime_page.dart
@@ -8071,7 +8131,7 @@ index faf78b3..2e56e4e 100644
 +  );
 +}
 diff --git a/lib/screens/player/player_page.dart b/lib/screens/player/player_page.dart
-index 4111547..3f98e7e 100644
+index 4111547..2fa8877 100644
 --- a/lib/screens/player/player_page.dart
 +++ b/lib/screens/player/player_page.dart
 @@ -30,6 +30,7 @@ import '../../data/anime/anime_sources.dart';
@@ -8090,7 +8150,7 @@ index 4111547..3f98e7e 100644
  import '../../data/catalog/meta_addons.dart';
  import '../../data/catalog/tmdb.dart' hide Video;
  import '../../data/discord/discord_status.dart';
-@@ -75,6 +77,8 @@ import 'player_episodes.dart';
+@@ -75,9 +77,12 @@ import 'player_episodes.dart';
  import 'player_info.dart';
  import 'player_menus.dart';
  import 'caption_overlay.dart';
@@ -8099,7 +8159,11 @@ index 4111547..3f98e7e 100644
  import 'picture_shape.dart';
  import 'seek_burst.dart';
  import 'sources_page.dart';
-@@ -488,6 +492,20 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
++import 'video_brightness.dart';
+ import 'volume_slider.dart';
+ import '../../media_servers/media_servers.dart' show serverError;
+ import 'subtitle_sync_panel.dart';
+@@ -488,6 +493,20 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _started = false; // first frame shown; the backdrop stays away after that
    bool _playing = false;
    String? _error;
@@ -8120,7 +8184,29 @@ index 4111547..3f98e7e 100644
  
    // ── sources & subtitles ──
    List<StreamSource> _sources = [];
-@@ -665,6 +683,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -602,6 +621,11 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   /// the controls, hide them and return to the picture; else what Back always did (leave
+   /// full screen, then leave the player).
+   void _backKey() {
++    if (_brightnessOpen) {
++      setState(() => _brightnessOpen = false);
++      _poke();
++      return;
++    }
+     if (!_locked && _chrome && _picture.backToPicture()) {
+       _hide?.cancel();
+       setState(() => _chrome = false);
+@@ -624,6 +648,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+   bool _dragBrightness = false;
+   double _swipeLevel = 0; // where the swipe has the volume, before it rests on 100% (snapToFullVolume)
+   bool _panel = false;
++  bool _brightnessOpen = false;
++  bool _videoBrightnessHud = false;
++  Timer? _videoBrightnessHudTimer;
+   bool _sync = false; // subtitle sync panel
+   double _subOffset = 0; // seconds added to subtitle times
+   bool _fullscreen = false;
+@@ -665,6 +692,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    bool _subsLoading = true;
    List<pz.AudioTrack> _audioTracks = const [];
    pz.AudioTrack? _audioNow;
@@ -8129,7 +8215,7 @@ index 4111547..3f98e7e 100644
    List<SyncCue> _cues = const []; // lines of the subtitle in use, for the sync panel
    // ── automatic subtitle sync (data/subtitles/auto_sync.dart): the downloaded file in use is
    // timed by the video's own subtitles, read from the video file's index, or heard as the film
-@@ -721,6 +741,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -721,6 +750,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      if (SubLog.enabled) unawaited(_player.setLogLevel('info').catchError((Object _) {}));
      _poke();
      _scheduleUpNext();
@@ -8138,7 +8224,7 @@ index 4111547..3f98e7e 100644
      if (widget.party) {
        WatchParty.playerOpen++;
        WatchParty.state.addListener(_partyChanged);
-@@ -745,6 +767,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -745,6 +776,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (v && _earAtWork && _started && !_reopening && DateTime.now().difference(_seekAt) > const Duration(seconds: 3)) _earGivesWay();
          // the report card counts a stop to load again (a seek's own loading is not one)
          if (v && _reportFrame && !_reopening && DateTime.now().difference(_seekAt) > const Duration(seconds: 3)) _editReport((r) => r.withRebuffer());
@@ -8146,7 +8232,7 @@ index 4111547..3f98e7e 100644
          if (!widget.party) return;
          _stallTimer?.cancel();
          if (v) {
-@@ -780,6 +803,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -780,6 +812,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          if (!_started && !_buffering && p > Duration.zero && mounted) {
            setState(() => _started = true);
            _discord();
@@ -8155,7 +8241,7 @@ index 4111547..3f98e7e 100644
          }
        }))
        ..add(_player.streams.duration.listen((d) {
-@@ -796,6 +821,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -796,6 +830,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        ..add(_player.streams.tracks.listen((t) {
          final audio = t.audio.where((a) => a.id != 'auto' && a.id != 'no').toList();
          if (mounted) setState(() => _audioTracks = audio);
@@ -8170,7 +8256,7 @@ index 4111547..3f98e7e 100644
          _scanTimer?.cancel();
          _scanTimer = Timer(const Duration(milliseconds: 300), _scanEmbedded);
          // after every load (a reopen for a seek, a quality or server switch), make sure the
-@@ -818,7 +851,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -818,7 +860,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _reportFirstFrame();
          _usenetFirstFrame();
        }))
@@ -8182,7 +8268,7 @@ index 4111547..3f98e7e 100644
        // (why it did not play: on the report card, and said on screen when it ended the video)
        ..add(_player.streams.fileLoadFailed.listen((_) => _gaveUp = true))
        ..add(_player.streams.error.listen(_onPlayerError))
-@@ -967,6 +1003,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -967,6 +1012,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      if (pz.Pip.active.value) unawaited(pz.Pip.exit());
      _sleepTimer?.cancel();
      _tapSkipTimer?.cancel();
@@ -8191,7 +8277,15 @@ index 4111547..3f98e7e 100644
      _ear.stop();
      unawaited(_display.restore());
      _scanTimer?.cancel();
-@@ -1155,6 +1193,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -993,6 +1040,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     _sourcesRegion.dispose();
+     _lockTimer?.cancel();
+     _hudTimer?.cancel();
++    _videoBrightnessHudTimer?.cancel();
+     // give the screen its own brightness back
+     if (_brightnessChanged) ScreenBrightness.instance.resetApplicationScreenBrightness().catchError((Object _) {});
+     for (final s in _subs) {
+@@ -1155,6 +1203,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      _seekTo(to);
      _partyReport(position: to);
@@ -8199,7 +8293,7 @@ index 4111547..3f98e7e 100644
    }
  
    /// The bar goes to [to] at once; the engine gets it through [_seekBurst]: at once when nothing
-@@ -1318,6 +1357,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1318,6 +1367,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      } else {
        await mpv.setProperty('sub-files', path);
      }
@@ -8209,7 +8303,7 @@ index 4111547..3f98e7e 100644
      // mpv only switches an external file on by itself when its language is a wanted one
      final lang = path == null ? null : RegExp(r'\.([a-z]{2,3})\.\w+$').firstMatch(path)?[1];
      if (lang != null) await mpv.setProperty('slang', lang);
-@@ -1383,6 +1425,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1383,6 +1435,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          : (src.hls && !_nativeHlsSeek && _variants.isNotEmpty ? StreamProxy.narrow(src.url, _highest.url) : src.url);
      if (!src.hls) {
        // another file of the same episode: open it where we are
@@ -8217,7 +8311,7 @@ index 4111547..3f98e7e 100644
        _holdAt(at);
        await _prepOpen();
        await _open(pz.Media(_playUrl, headers: src.headers, start: at), play: _playing);
-@@ -1400,10 +1443,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1400,10 +1453,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    void _pickSource(int i) {
      if (i == _source) return;
@@ -8243,7 +8337,70 @@ index 4111547..3f98e7e 100644
    }
  
    String _audioName(pz.AudioTrack t) {
-@@ -1764,6 +1819,295 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1608,14 +1673,61 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+ 
+   // ── picture (More tab) ──
+ 
+-  static final List<Listenable> _pictureSettings = [AppSettings.upscaler, AppSettings.ambientLight];
++  static final List<Listenable> _pictureSettings = [AppSettings.upscaler, AppSettings.ambientLight, AppSettings.videoBrightness];
+ 
+   void _pictureChanged() {
+     unawaited(_applyPicture());
+     if (mounted) setState(() {});
+   }
+ 
++  Future<void> _applyVideoBrightness() async {
++    final p = clampVideoBrightness(AppSettings.videoBrightness.value);
++    if (!kIsWeb && Platform.isMacOS) {
++      await _player.setVideoBrightness(p.toDouble()).catchError((Object _) {});
++      return;
++    }
++    if (_notMpv || (!kIsWeb && Platform.isIOS)) return;
++    final props = videoBrightnessMpvProps(p);
++    await _player.setProperty('brightness', '${props.brightness}').catchError((Object _) {});
++    await _player.setProperty('gamma', '${props.gamma}').catchError((Object _) {});
++  }
++
++  void _setVideoBrightness(int percent, {bool showHud = false}) {
++    final next = clampVideoBrightness(percent);
++    if (AppSettings.videoBrightness.value != next) {
++      AppSettings.videoBrightness.set(next);
++    } else {
++      unawaited(_applyVideoBrightness());
++    }
++    if (showHud) _flashVideoBrightnessHud();
++  }
++
++  void _nudgeVideoBrightness(int delta) {
++    _setVideoBrightness(AppSettings.videoBrightness.value + delta, showHud: true);
++  }
++
++  void _flashVideoBrightnessHud() {
++    _videoBrightnessHudTimer?.cancel();
++    if (mounted) setState(() => _videoBrightnessHud = true);
++    _videoBrightnessHudTimer = Timer(const Duration(milliseconds: 950), () {
++      if (mounted) setState(() => _videoBrightnessHud = false);
++    });
++  }
++
++  void _toggleBrightnessPopover() {
++    setState(() {
++      _brightnessOpen = !_brightnessOpen;
++      if (_brightnessOpen) {
++        _panel = false;
++        _sync = false;
++        _episodes = false;
++      }
++    });
++    _poke();
++  }
++
+   Future<void> _applyPicture() async {
++    await _applyVideoBrightness();
+     if (_notMpv) return; // upscaling and ambient lighting are mpv shaders
+     await _effects.apply(
+       upscaler: pz.Upscaler.chosen(AppSettings.upscaler.value),
+@@ -1764,6 +1876,295 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _display.match(fps: fps, duration: _duration.value, width: _videoW, height: _videoH);
    }
  
@@ -8539,7 +8696,7 @@ index 4111547..3f98e7e 100644
    void _pipChanged() {
      if (mounted) setState(() {});
      unawaited(_applyShape()); // (a small window shows the whole picture)
-@@ -1773,12 +2117,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1773,12 +2174,35 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// Linux, where the app window itself becomes the small player, the video with a few controls.
    Widget _pipView() {
      final video = pz.VyseVideo(key: _videoKey, player: _player);
@@ -8575,7 +8732,7 @@ index 4111547..3f98e7e 100644
            const SingleActivator(LogicalKeyboardKey.space): _togglePause,
          },
          child: Focus(
-@@ -1789,6 +2156,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1789,6 +2213,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -8598,7 +8755,7 @@ index 4111547..3f98e7e 100644
    Future<void> _enterPip() async {
      setState(() {
        _panel = false;
-@@ -1927,9 +2310,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1927,9 +2367,30 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _resumeAt = _resumeOverride ??
          (saved != null && saved.season == ep?.season && saved.episode == ep?.number && saved.fraction < WatchProgress.finishedAt ? saved.position : null);
      _resumeOverride = null;
@@ -8631,7 +8788,7 @@ index 4111547..3f98e7e 100644
      _autoOffset = null;
      if (_restoreSub != null && _restoreSub!['off'] != true) {
        _subOffset = saved!.subDelay;
-@@ -1939,9 +2343,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1939,9 +2400,22 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _player.stop();
      _subPath = null;
      _autoSyncStop();
@@ -8654,7 +8811,7 @@ index 4111547..3f98e7e 100644
        _error = null;
        _failure = null;
        _loadNote = null;
-@@ -1962,6 +2379,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -1962,6 +2436,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _cues = const [];
        _subsLoading = true;
      });
@@ -8667,7 +8824,7 @@ index 4111547..3f98e7e 100644
      _animeStreams.clear();
      _addonSubs = const [];
      _siteSubs = const [];
-@@ -2000,12 +2423,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2000,12 +2480,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      final host = _follower ? WatchParty.state.value : null;
      final theirs = filmSourcesFrom(host?.sources ?? const []);
      _hostOrder = theirs.isNotEmpty;
@@ -8688,7 +8845,7 @@ index 4111547..3f98e7e 100644
        dash: _notMpv || !Platform.isLinux,
        onChange: () {
          if (mounted && id == _loadId) setState(() {});
-@@ -2015,8 +2445,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2015,8 +2502,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _wanted = null;
      // One source at a time: the first link that plays is used, and nothing else is asked
      // unless you pick another source from the menu.
@@ -8699,7 +8856,7 @@ index 4111547..3f98e7e 100644
      if (!mounted || id != _loadId) return;
      if (!_userPicked) {
        if (hit == null) {
-@@ -2101,6 +2531,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2101,6 +2588,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      await _playSource(src, at: room != null && room.now > 5 ? Duration(milliseconds: (room.now * 1000).round()) : _resumeAt);
      if (!mounted || id != _loadId) return true;
      _watchShared(url, id);
@@ -8707,7 +8864,7 @@ index 4111547..3f98e7e 100644
      if (subs == null) {
        _fetchAddonSubs(id);
        _useAnimeExtras(src, id);
-@@ -2230,7 +2661,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2230,7 +2718,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _addonSubtitles(_ep).then((l) {
        if (!mounted || id != _loadId || l.isEmpty) return;
        _addonSubs = l;
@@ -8718,7 +8875,7 @@ index 4111547..3f98e7e 100644
      });
      _fetchSiteSubs(id);
    }
-@@ -2410,6 +2843,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2410,6 +2900,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        }
      }
      if (!AppSettings.autoSubtitles.value || _subsChosen || _follower || id != _loadId) return;
@@ -8727,7 +8884,7 @@ index 4111547..3f98e7e 100644
      if (_activeSubTrack?.provider == 'Built in') return;
      final mine = sub.inLanguage(_builtIn, sub.preferredLang());
      final pick = mine.where((t) => !t.release.contains('Forced')).firstOrNull ?? mine.firstOrNull;
-@@ -2712,6 +3147,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2712,6 +3204,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      });
      await _playSource(src, at: _resumeAt);
      if (!mounted || id != _loadId) return;
@@ -8735,7 +8892,7 @@ index 4111547..3f98e7e 100644
      if (widget.anime != null) {
        // the anime servers' subtitles (MegaPlay, ReCloud…) and your addons', together
        _fetchAddonSubs(id);
-@@ -2907,6 +3343,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2907,6 +3400,52 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
  
    bool get _films => widget.server == null && _pick == null && widget.anime == null;
  
@@ -8788,7 +8945,7 @@ index 4111547..3f98e7e 100644
    /// The other languages the source that's playing has, each on a link of its own (VidBolt can
    /// have twenty): one row per language, on the first of its links that hasn't failed. Movy's
    /// dubbed servers have their own rows.
-@@ -2940,32 +3422,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2940,32 +3479,63 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      return null;
    }
  
@@ -8865,14 +9022,14 @@ index 4111547..3f98e7e 100644
 +    }
 +
 +    found ??= await raceBatch(order.primary);
-     if (!mounted || id != _loadId || _userPicked) return;
-+    found ??= await raceBatch(order.fallback);
 +    if (!mounted || id != _loadId || _userPicked) return;
++    found ??= await raceBatch(order.fallback);
+     if (!mounted || id != _loadId || _userPicked) return;
 +
      if (found == null) {
        setState(() {
          _loadingSources = false;
-@@ -2976,31 +3489,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -2976,31 +3546,40 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      setState(() {
        _loadingSources = false;
@@ -8930,7 +9087,7 @@ index 4111547..3f98e7e 100644
    }
  
    int _subsSweep = -1; // the load whose subtitle servers were asked
-@@ -3027,10 +3549,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3027,10 +3606,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        _subsSweep = id;
        unawaited(_sweepSubtitles(id));
      }
@@ -8952,7 +9109,7 @@ index 4111547..3f98e7e 100644
        for (final t in _animeStreams[name]?.subtitles ?? const <sub.SubtitleTrack>[]) {
          if (seen.add(t.url)) all.add(t);
        }
-@@ -3045,13 +3576,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3045,13 +3633,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _loadSubtitles(id, all);
    }
  
@@ -8971,7 +9128,7 @@ index 4111547..3f98e7e 100644
      if (found == null) {
        showToast(
          context,
-@@ -3068,6 +3600,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3068,6 +3657,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _source = i;
        });
        await _playSource(found, at: _resumeAt);
@@ -8980,7 +9137,7 @@ index 4111547..3f98e7e 100644
        _useAnimeExtras(found, id);
      } else {
        _pickSource(i);
-@@ -3075,10 +3609,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3075,10 +3666,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    /// A server picked from the Sources list or a dubbed audio row, by name.
@@ -8993,7 +9150,7 @@ index 4111547..3f98e7e 100644
      } else {
        final l = _session?.links.where((x) => x.source.scraper == null && x.name == name).firstOrNull;
        if (l != null) _tapLink(l);
-@@ -3152,6 +3686,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3152,6 +3743,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    }
  
    int _subsPicked = -1; // the load whose subtitle was picked automatically
@@ -9001,7 +9158,7 @@ index 4111547..3f98e7e 100644
  
    void _loadSubtitles(int id, List<sub.SubtitleTrack> tracks) {
      try {
-@@ -3160,21 +3695,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3160,21 +3752,33 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          _subtitleTracks = _withStreamSubs(tracks);
          _subsLoading = false;
        });
@@ -9046,7 +9203,7 @@ index 4111547..3f98e7e 100644
          }
        }
      } catch (_) {}
-@@ -3185,9 +3732,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3185,9 +3789,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
    /// is picked (by you, or by a newer load). It used to try the first only, and one link that
    /// failed left a film with no subtitles while others in your language were in the list (which
    /// file comes first changes with which sites answered in time).
@@ -9058,7 +9215,7 @@ index 4111547..3f98e7e 100644
      sub.SubtitleTrack? first;
      var tried = 0;
      for (final t in order) {
-@@ -3262,7 +3809,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3262,7 +3866,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      }
      if (_isBuiltIn(url)) return; // waits for the file's own tracks (_pickBuiltIn)
      _restoreSub = null;
@@ -9076,7 +9233,7 @@ index 4111547..3f98e7e 100644
      final track = listed ??
          sub.SubtitleTrack(
            id: '${r['id'] ?? url}',
-@@ -3275,7 +3831,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3275,7 +3888,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            translated: r['translated'] == true,
          );
      _subsChosen = true;
@@ -9085,7 +9242,7 @@ index 4111547..3f98e7e 100644
      if (!mounted || id != _loadId || _activeSubTrack != null) return;
      // gone from where it came from: Settings' default, at no delay
      _subsChosen = false;
-@@ -3348,6 +3904,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3348,6 +3961,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
            '${cues.isEmpty ? '' : ' from ${cues.first.start.toStringAsFixed(1)}s to ${cues.last.end.toStringAsFixed(1)}s'}, starts "${SubLog.clip(content, 50)}"');
        if (cues.isEmpty) SubLog.line('  WARNING: no lines could be read from it');
        final path = await _writeSub(track, content);
@@ -9096,7 +9253,7 @@ index 4111547..3f98e7e 100644
        _subPath = path;
        _subRetried = null;
        final mpv = _player;
-@@ -3357,9 +3917,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -3357,9 +3974,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          SubLog.line('  handed to ${_tvPlayer ? "the TV's player" : 'Media3'}: ${path.split(Platform.pathSeparator).last}');
        } else {
          await mpv.setProperty('sub-files', path);
@@ -9115,7 +9272,7 @@ index 4111547..3f98e7e 100644
        }
        if (mounted) setState(() { _activeSubTrack = track; _subtitle = track.language; _cues = cues; });
        _autoSyncStart();
-@@ -4033,12 +4599,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4033,12 +4656,58 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      _poke();
    }
  
@@ -9176,7 +9333,7 @@ index 4111547..3f98e7e 100644
      final session = _session, l = _playingLink;
      if (session == null || l == null || l.stream != src) return false;
      session.giveUp(l, wholeSource: busy);
-@@ -4077,6 +4689,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4077,6 +4746,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        final session = _session, l = _playingLink, id = _loadId;
        // the best source was a dead link (a torrent is still finding peers, so it's left be)
        if (mounted && _pick != null && _torrent == null && seq == _openSeq && _player.state.duration == Duration.zero && _nextBest(id)) return;
@@ -9187,7 +9344,15 @@ index 4111547..3f98e7e 100644
        if (!mounted || session == null || l == null || l.stream != src || seq != _openSeq || _userPicked || _player.state.duration > Duration.zero) {
          return;
        }
-@@ -4421,7 +5037,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4337,6 +5010,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     // (tv_menus.dart): asked for by itself, it opens on the first of the three.
+     if (tvMenus) tab ??= _Tab.quality;
+     setState(() {
++      _brightnessOpen = false;
+       if (_panel && (tab == null || tab == _tab)) {
+         _panel = false;
+       } else {
+@@ -4421,7 +5095,14 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        if (s.kind == SegmentKind.credits && !widget.media.isTv && !widget.embedded) _leave();
        return;
      }
@@ -9203,7 +9368,7 @@ index 4111547..3f98e7e 100644
    }
  
    /// The next episode is offered in two places. Over the credits, as their skip button, unless
-@@ -4549,6 +5172,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4549,6 +5230,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                  key: ValueKey('${next.season}/${next.number}'),
                  label: episodeLabel(next.season, next.number),
                  auto: _upNextAtEnd,
@@ -9211,7 +9376,7 @@ index 4111547..3f98e7e 100644
                  onPlay: () => _goTo(next, next: true),
                ),
        ),
-@@ -4998,7 +5622,13 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -4998,7 +5680,13 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        WatchParty.skipWaiting();
      }
      if (!_playing) AudioFocus.claim(this, _player.pause);
@@ -9225,8 +9390,32 @@ index 4111547..3f98e7e 100644
    }
  
    /// Double-click is worked out by hand: a GestureDetector onDoubleTap holds every click on the
-@@ -5112,6 +5742,16 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5040,7 +5728,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+       _touchSide = side;
+       _chromeBeforeTaps = _chrome;
+     }
+-    if (_sync || _episodes) {
++    if (_brightnessOpen) {
++      setState(() => _brightnessOpen = false);
++      _poke();
++    } else if (_sync || _episodes) {
+       setState(() => _sync = _episodes = false);
+     } else if (!_touch && _isDoubleTap()) {
+       _toggleFullscreen();
+@@ -5093,7 +5784,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+     _hide?.cancel();
+     if (!_chrome) setState(() => _chrome = true);
+     _hide = Timer(const Duration(seconds: 4), () {
+-      if (mounted && !_panel && !_sync && !_episodes && !_tileHeld) {
++      if (mounted && !_panel && !_sync && !_episodes && !_tileHeld && !_brightnessOpen) {
+         setState(() => _chrome = false);
+         _focusPicture(); // a control that is no longer shown must not keep focus
+       }
+@@ -5110,8 +5801,19 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+         if (!_notMpv && !pz.Upscaler.chosen(AppSettings.upscaler.value).isOff) pz.Upscaler.chosen(AppSettings.upscaler.value).label,
+         if (_shape != PictureShape.fit) _shape.label,
          if (_zoom != 100) '$_zoom%',
++        if (AppSettings.videoBrightness.value != kDefaultVideoBrightness) 'Brightness ${AppSettings.videoBrightness.value}%',
          if (_sleepMinutes != null) 'Sleep',
        ].join(' · '),
 +    _Tab.defaults => [
@@ -9242,15 +9431,27 @@ index 4111547..3f98e7e 100644
      _Tab.info => _report.value?.title ?? '',
    };
  
-@@ -5161,6 +5801,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5161,6 +5863,10 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
        bindings: _typing
            ? {const SingleActivator(LogicalKeyboardKey.escape): _keys.requestFocus}
            : {
 +        if (_pipOk) const SingleActivator(LogicalKeyboardKey.keyI, includeRepeats: false): _togglePip,
++        const SingleActivator(LogicalKeyboardKey.bracketLeft): () => _nudgeVideoBrightness(-kVideoBrightnessKeyStep),
++        const SingleActivator(LogicalKeyboardKey.bracketRight): () => _nudgeVideoBrightness(kVideoBrightnessKeyStep),
++        const SingleActivator(LogicalKeyboardKey.backslash, includeRepeats: false): () => _setVideoBrightness(kDefaultVideoBrightness, showHud: true),
          // Back: Escape, a remote's Back, a controller's B. Held, it is still one Back. (With
          // a D-pad on a room's tile, Back is the room's: the tile does nothing with it.)
          if (!(_tile && dpadNow)) ...{
-@@ -5307,6 +5948,77 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5239,6 +5945,8 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                 // The player: mpv renders into a native surface behind Flutter; VyseVideo
+                 // clears the pixels here so it shows through whatever the page paints below.
+                 Positioned.fill(child: pz.VyseVideo(key: _videoKey, player: _player)),
++                if ((_notMpv || (!kIsWeb && Platform.isIOS)) && videoBrightnessOverlayTint(AppSettings.videoBrightness.value) != null)
++                  Positioned.fill(child: IgnorePointer(child: ColoredBox(color: videoBrightnessOverlayTint(AppSettings.videoBrightness.value)!))),
+                 if (_veil) const Positioned.fill(child: ColoredBox(color: Colors.black)),
+                 if (!_started)
+                   Positioned.fill(child: RepaintBoundary(child: _Backdrop(media: widget.media))),
+@@ -5307,6 +6015,77 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                        videoHeight: _videoH,
                      ),
                    ),
@@ -9328,10 +9529,15 @@ index 4111547..3f98e7e 100644
                  // Top: back, and the room's and the lock's buttons.
                  _fade(
                    Align(
-@@ -5322,6 +6034,12 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5322,6 +6101,17 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                            _IconBtn(icon: Icons.keyboard_arrow_down_rounded, tooltip: 'Minimize: keep watching in a small window (M)', size: 28, onTap: _minimize),
                          const Spacer(),
                          if (widget.party) const _VoiceButtons(),
++                        _BrightnessBtn(
++                          percent: AppSettings.videoBrightness.value,
++                          open: _brightnessOpen,
++                          onTap: _toggleBrightnessPopover,
++                        ),
 +                        if (_pipOk)
 +                          _IconBtn(
 +                            icon: Icons.picture_in_picture_alt_rounded,
@@ -9341,7 +9547,7 @@ index 4111547..3f98e7e 100644
                          if (_touch) _IconBtn(icon: Icons.lock_open_rounded, tooltip: 'Lock', onTap: () => _setLocked(true)),
                        ])),
                      ),
-@@ -5397,6 +6115,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5397,6 +6187,9 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                                paused: !_playing,
                                subtitlesOn: _subtitle != 'Off',
                                onPause: _togglePause,
@@ -9351,7 +9557,7 @@ index 4111547..3f98e7e 100644
                                onSubtitles: () => _openPanel(_Tab.subtitles),
                                onAudio: () => _openPanel(_Tab.audio),
                                onSources: () => _openPanel(_Tab.sources),
-@@ -5452,6 +6173,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5452,6 +6245,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                          // (a TV's screens: any menu's contents, and what each has in use)
                          bodyOf: _pane,
                          value: _value,
@@ -9359,7 +9565,7 @@ index 4111547..3f98e7e 100644
                        ),
                      ),
                    ),
-@@ -5598,6 +6320,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5598,6 +6392,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
                              episode: _upNext!,
                              auto: _upNextAtEnd,
                              compact: phone,
@@ -9367,7 +9573,37 @@ index 4111547..3f98e7e 100644
                              onPlay: () {
                                final next = _upNext;
                                if (next != null) _goTo(next, next: true);
-@@ -5719,6 +6442,228 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5630,11 +6425,29 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+                       ),
+                     ),
+                   ),
++                if (_brightnessOpen && _chromeUp && !_locked)
++                  Positioned(
++                    top: top + (phone ? 58 : 66),
++                    right: side,
++                    child: VideoBrightnessPopover(
++                      percent: AppSettings.videoBrightness.value,
++                      onChanged: _setVideoBrightness,
++                      onClose: () {
++                        setState(() => _brightnessOpen = false);
++                        _poke();
++                      },
++                    ),
++                  ),
+                 if (_hud != null)
+                   Align(
+                     alignment: const Alignment(0, -.55),
+                     child: IgnorePointer(child: _SwipeHud(brightness: _hud == 'brightness', value: _hudValue, maxVolume: volumeTopOf(_player))),
+                   ),
++                if (_videoBrightnessHud && _hud == null)
++                  Align(
++                    alignment: const Alignment(0, -.55),
++                    child: IgnorePointer(child: VideoBrightnessHud(percent: AppSettings.videoBrightness.value)),
++                  ),
+                 // "Choose another source": the same sources list, over the video that keeps playing
+                 if (_sourcesOverlay)
+                   Positioned.fill(
+@@ -5719,6 +6532,228 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
      );
    }
  
@@ -9596,7 +9832,7 @@ index 4111547..3f98e7e 100644
    Widget _body(PanelFit fit) => _pane(_tab, fit);
  
    /// What [tab]'s menu holds.
-@@ -5796,6 +6741,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5796,6 +6831,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              current: t.id == _audioNow?.id,
              onTap: () {
                if (t.id == _audioNow?.id) return;
@@ -9604,7 +9840,7 @@ index 4111547..3f98e7e 100644
                _switch('Switching to ${_audioName(t)}', () {});
                _player.selectAudioTrack(t);
              },
-@@ -5818,38 +6764,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5818,38 +6854,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
              MenuAudio(title: 'Japanese', detail: 'Original audio · switches to ${s.name}', onTap: () => _pickNamed(s.name)),
        ],
        // (none of it on an LG TV: the sound is the TV's own to decode or pass on, see _applySound)
@@ -9644,7 +9880,7 @@ index 4111547..3f98e7e 100644
      ),
      _Tab.subtitles => SubtitlesPane(
        fit: fit,
-@@ -5879,6 +6794,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5879,6 +6884,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          setState(() => _speed = s);
          _player.setRate(s);
          _partyReport();
@@ -9652,7 +9888,23 @@ index 4111547..3f98e7e 100644
        },
      ),
      _Tab.more => MorePane(
-@@ -5988,6 +6904,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+@@ -5900,6 +6906,15 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
+             onPlus: () => _setZoom(_zoom + 5),
+             onReset: () => _setZoom(100),
+           ),
++          MenuStepper(
++            title: 'Brightness',
++            detail: 'Brighten dark episodes and movies, or dim the picture (50%–200%)',
++            label: '${AppSettings.videoBrightness.value}%',
++            changed: AppSettings.videoBrightness.value != kDefaultVideoBrightness,
++            onMinus: () => _setVideoBrightness(AppSettings.videoBrightness.value - kVideoBrightnessStep),
++            onPlus: () => _setVideoBrightness(AppSettings.videoBrightness.value + kVideoBrightnessStep),
++            onReset: () => _setVideoBrightness(kDefaultVideoBrightness),
++          ),
+           // (ambient lighting and upscaling are mpv shaders: not offered on a Media3 player or
+           // an LG TV's)
+           if (!_notMpv)
+@@ -5988,6 +7003,7 @@ class _PlayerPageState extends State<_PlayerView> with WidgetsBindingObserver {
          ]),
        ],
      ),
@@ -9660,7 +9912,70 @@ index 4111547..3f98e7e 100644
      // (in the card it is reached from More, and goes back to it; a TV has a key for it)
      _Tab.info => InfoPane(report: _report, onRefresh: () => unawaited(_refreshReport()), onBack: tvMenus ? null : () => setState(() => _tab = _Tab.more)),
    };
-@@ -6713,9 +7630,10 @@ class _MiniWindowState extends State<_MiniWindow> {
+@@ -6236,6 +7252,62 @@ class _IconBtn extends StatelessWidget {
+   );
+ }
+ 
++class _BrightnessBtn extends StatelessWidget {
++  const _BrightnessBtn({required this.percent, required this.open, required this.onTap});
++  final int percent;
++  final bool open;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final value = clampVideoBrightness(percent);
++    final changed = value != kDefaultVideoBrightness;
++    return Pressable(
++      tooltip: 'Video brightness ([ / ])',
++      onTap: onTap,
++      builder: (context, hovered, pressed) => AnimatedScale(
++        scale: pressed ? .92 : (hovered ? 1.06 : 1),
++        duration: const Duration(milliseconds: 130),
++        child: Container(
++          height: 36,
++          padding: EdgeInsets.symmetric(horizontal: changed ? 10 : 8),
++          decoration: BoxDecoration(
++            color: open || changed
++                ? VyseColors.accent.withValues(alpha: open ? .26 : .18)
++                : (hovered ? Colors.white.withValues(alpha: .12) : Colors.transparent),
++            borderRadius: BorderRadius.circular(999),
++            border: open || changed
++                ? Border.all(color: VyseColors.accent.withValues(alpha: .55))
++                : null,
++          ),
++          child: Row(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              Icon(
++                videoBrightnessIcon(value),
++                size: 21,
++                color: open || changed ? VyseColors.accent : (hovered ? Colors.white : const Color(0xFFE8E9F0)),
++              ),
++              if (changed) ...[
++                const SizedBox(width: 5),
++                Text(
++                  '$value%',
++                  style: TextStyle(
++                    fontSize: 12,
++                    fontWeight: FontWeight.w700,
++                    color: VyseColors.accent,
++                    fontFeatures: const [FontFeature.tabularFigures()],
++                  ),
++                ),
++              ],
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
+ /// "Skip intro" and friends: a glass pill with a thin line showing how far through the part
+ /// playback is.
+ class _SkipButton extends StatelessWidget {
+@@ -6713,9 +7785,10 @@ class _MiniWindowState extends State<_MiniWindow> {
  /// itself after [upNextWait] with autoplay on, like the full-size card (the ring round its icon
  /// is the wait).
  class _MiniNext extends StatefulWidget {
@@ -9672,7 +9987,7 @@ index 4111547..3f98e7e 100644
    final VoidCallback onPlay;
  
    @override
-@@ -6724,7 +7642,7 @@ class _MiniNext extends StatefulWidget {
+@@ -6724,7 +7797,7 @@ class _MiniNext extends StatefulWidget {
  
  class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixin {
    // a clock, not a flourish: it keeps its length where animations are cut short (core/lean.dart)
@@ -9681,7 +9996,7 @@ index 4111547..3f98e7e 100644
  
    @override
    void initState() {
-@@ -6738,6 +7656,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
+@@ -6738,6 +7811,7 @@ class _MiniNextState extends State<_MiniNext> with SingleTickerProviderStateMixi
    @override
    void didUpdateWidget(_MiniNext old) {
      super.didUpdateWidget(old);
@@ -9689,6 +10004,338 @@ index 4111547..3f98e7e 100644
      // (the episode ended while it was showing: the countdown starts now)
      if (widget.auto && !old.auto) _timer.forward(from: 0);
      if (!widget.auto && old.auto) _timer.reset();
+diff --git a/lib/screens/player/video_brightness.dart b/lib/screens/player/video_brightness.dart
+new file mode 100644
+index 0000000..d4b04bf
+--- /dev/null
++++ b/lib/screens/player/video_brightness.dart
+@@ -0,0 +1,326 @@
++import 'package:flutter/material.dart';
++
++import '../../core/theme.dart';
++import '../../widgets/common.dart';
++
++const int kMinVideoBrightness = 50;
++const int kMaxVideoBrightness = 200;
++const int kDefaultVideoBrightness = 100;
++const int kVideoBrightnessStep = 5;
++const int kVideoBrightnessKeyStep = 10;
++
++const List<int> kVideoBrightnessPresets = [80, 100, 130, 160, 200];
++
++/// Clamps a video brightness percentage into the supported range (50%–200%).
++int clampVideoBrightness(int percent) =>
++    percent.clamp(kMinVideoBrightness, kMaxVideoBrightness);
++
++/// Maps a 50%–200% video brightness level (100% = normal) to mpv's equalizer
++/// properties (`brightness` and `gamma`, each in -100..100).
++///
++/// Raising above 100% emphasizes gamma lift over raw brightness offset so dark
++/// episodes and movies become clearer without washing blacks out to gray.
++({int brightness, int gamma}) videoBrightnessMpvProps(int percent) {
++  final p = clampVideoBrightness(percent);
++  final delta = p - kDefaultVideoBrightness;
++  if (delta == 0) return (brightness: 0, gamma: 0);
++  if (delta > 0) {
++    return (
++      brightness: (delta * 0.25).round().clamp(-100, 100),
++      gamma: (delta * 0.55).round().clamp(-100, 100),
++    );
++  }
++  return (
++    brightness: (delta * 0.65).round().clamp(-100, 100),
++    gamma: (delta * 0.35).round().clamp(-100, 100),
++  );
++}
++
++/// Fallback overlay tint for engines without native GPU brightness controls
++/// (e.g. Media3, iOS AVFoundation, WebOS, Tizen).
++Color? videoBrightnessOverlayTint(int percent) {
++  final p = clampVideoBrightness(percent);
++  if (p == kDefaultVideoBrightness) return null;
++  if (p < kDefaultVideoBrightness) {
++    final alpha = ((kDefaultVideoBrightness - p) / 50.0 * 0.62).clamp(0.0, 0.62);
++    return Colors.black.withValues(alpha: alpha);
++  }
++  final alpha = ((p - kDefaultVideoBrightness) / 100.0 * 0.24).clamp(0.0, 0.24);
++  return Colors.white.withValues(alpha: alpha);
++}
++
++IconData videoBrightnessIcon(int percent) {
++  final p = clampVideoBrightness(percent);
++  if (p > 125) return Icons.brightness_high_rounded;
++  if (p < 85) return Icons.brightness_low_rounded;
++  return Icons.brightness_6_rounded;
++}
++
++/// Compact floating popover for adjusting video brightness directly over playback.
++class VideoBrightnessPopover extends StatelessWidget {
++  const VideoBrightnessPopover({
++    super.key,
++    required this.percent,
++    required this.onChanged,
++    required this.onClose,
++  });
++
++  final int percent;
++  final ValueChanged<int> onChanged;
++  final VoidCallback onClose;
++
++  @override
++  Widget build(BuildContext context) {
++    final value = clampVideoBrightness(percent);
++    final changed = value != kDefaultVideoBrightness;
++    return Material(
++      color: Colors.transparent,
++      child: Container(
++        width: 312,
++        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
++        decoration: BoxDecoration(
++          color: const Color(0xEB0E1018),
++          borderRadius: BorderRadius.circular(14),
++          border: Border.all(
++            color: changed
++                ? VyseColors.accent.withValues(alpha: .5)
++                : Colors.white.withValues(alpha: .14),
++          ),
++          boxShadow: [
++            BoxShadow(
++              color: Colors.black.withValues(alpha: .55),
++              blurRadius: 24,
++              offset: const Offset(0, 8),
++            ),
++          ],
++        ),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            Row(
++              children: [
++                Icon(
++                  videoBrightnessIcon(value),
++                  size: 16,
++                  color: changed ? VyseColors.accent : Colors.white.withValues(alpha: .85),
++                ),
++                const SizedBox(width: 8),
++                const Expanded(
++                  child: Text(
++                    'Brightness',
++                    maxLines: 1,
++                    overflow: TextOverflow.ellipsis,
++                    style: TextStyle(
++                      fontSize: 13.5,
++                      fontWeight: FontWeight.w700,
++                      color: Colors.white,
++                    ),
++                  ),
++                ),
++                const SizedBox(width: 8),
++                Text(
++                  '$value%',
++                  style: TextStyle(
++                    fontSize: 13,
++                    fontWeight: FontWeight.w700,
++                    color: changed ? VyseColors.accent : Colors.white.withValues(alpha: .85),
++                    fontFeatures: const [FontFeature.tabularFigures()],
++                  ),
++                ),
++                if (changed) ...[
++                  const SizedBox(width: 8),
++                  Pressable(
++                    onTap: () => onChanged(kDefaultVideoBrightness),
++                    builder: (context, hovered, _) => Container(
++                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
++                      decoration: BoxDecoration(
++                        color: Colors.white.withValues(alpha: hovered ? .16 : .09),
++                        borderRadius: BorderRadius.circular(6),
++                      ),
++                      child: const Text(
++                        'Reset',
++                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
++                      ),
++                    ),
++                  ),
++                ],
++                const SizedBox(width: 4),
++                Pressable(
++                  onTap: onClose,
++                  builder: (context, hovered, _) => Padding(
++                    padding: const EdgeInsets.all(4),
++                    child: Icon(
++                      Icons.close_rounded,
++                      size: 16,
++                      color: Colors.white.withValues(alpha: hovered ? 1 : .65),
++                    ),
++                  ),
++                ),
++              ],
++            ),
++            const SizedBox(height: 8),
++            Row(
++              children: [
++                _StepPill(
++                  icon: Icons.remove_rounded,
++                  onTap: () => onChanged(clampVideoBrightness(value - kVideoBrightnessStep)),
++                ),
++                Expanded(
++                  child: SliderTheme(
++                    data: SliderTheme.of(context).copyWith(
++                      trackHeight: 4,
++                      activeTrackColor: VyseColors.accent,
++                      inactiveTrackColor: Colors.white.withValues(alpha: .16),
++                      thumbColor: Colors.white,
++                      overlayColor: VyseColors.accent.withValues(alpha: .22),
++                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
++                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
++                    ),
++                    child: Slider(
++                      value: value.toDouble(),
++                      min: kMinVideoBrightness.toDouble(),
++                      max: kMaxVideoBrightness.toDouble(),
++                      divisions: (kMaxVideoBrightness - kMinVideoBrightness) ~/ kVideoBrightnessStep,
++                      onChanged: (v) => onChanged(clampVideoBrightness(v.round())),
++                    ),
++                  ),
++                ),
++                _StepPill(
++                  icon: Icons.add_rounded,
++                  onTap: () => onChanged(clampVideoBrightness(value + kVideoBrightnessStep)),
++                ),
++              ],
++            ),
++            const SizedBox(height: 6),
++            Row(
++              children: [
++                for (final preset in kVideoBrightnessPresets) ...[
++                  Expanded(
++                    child: Pressable(
++                      onTap: () => onChanged(preset),
++                      builder: (context, hovered, _) {
++                        final active = value == preset;
++                        return Container(
++                          padding: const EdgeInsets.symmetric(vertical: 5),
++                          decoration: BoxDecoration(
++                            color: active
++                                ? VyseColors.accent.withValues(alpha: .22)
++                                : Colors.white.withValues(alpha: hovered ? .12 : .06),
++                            borderRadius: BorderRadius.circular(7),
++                            border: Border.all(
++                              color: active
++                                  ? VyseColors.accent.withValues(alpha: .75)
++                                  : Colors.white.withValues(alpha: .08),
++                            ),
++                          ),
++                          child: Text(
++                            '$preset%',
++                            textAlign: TextAlign.center,
++                            style: TextStyle(
++                              fontSize: 11,
++                              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
++                              color: active ? VyseColors.accent : Colors.white.withValues(alpha: .82),
++                              fontFeatures: const [FontFeature.tabularFigures()],
++                            ),
++                          ),
++                        );
++                      },
++                    ),
++                  ),
++                  if (preset != kVideoBrightnessPresets.last) const SizedBox(width: 5),
++                ],
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _StepPill extends StatelessWidget {
++  const _StepPill({required this.icon, required this.onTap});
++  final IconData icon;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) => Pressable(
++    onTap: onTap,
++    builder: (context, hovered, _) => Container(
++      width: 28,
++      height: 28,
++      decoration: BoxDecoration(
++        color: Colors.white.withValues(alpha: hovered ? .16 : .08),
++        borderRadius: BorderRadius.circular(8),
++      ),
++      child: Icon(icon, size: 16, color: Colors.white),
++    ),
++  );
++}
++
++/// Brief on-screen HUD shown when brightness is nudged via keyboard shortcuts.
++class VideoBrightnessHud extends StatelessWidget {
++  const VideoBrightnessHud({super.key, required this.percent});
++  final int percent;
++
++  @override
++  Widget build(BuildContext context) {
++    final value = clampVideoBrightness(percent);
++    final fill = ((value - kMinVideoBrightness) / (kMaxVideoBrightness - kMinVideoBrightness)).clamp(0.0, 1.0);
++    final changed = value != kDefaultVideoBrightness;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
++      decoration: BoxDecoration(
++        color: const Color(0xDC0B0D14),
++        borderRadius: BorderRadius.circular(14),
++        border: Border.all(color: Colors.white.withValues(alpha: .14)),
++      ),
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Icon(
++            videoBrightnessIcon(value),
++            size: 18,
++            color: changed ? VyseColors.accent : Colors.white,
++          ),
++          const SizedBox(width: 10),
++          SizedBox(
++            width: 112,
++            child: ClipRRect(
++              borderRadius: BorderRadius.circular(999),
++              child: SizedBox(
++                height: 5,
++                child: Stack(
++                  fit: StackFit.expand,
++                  children: [
++                    ColoredBox(color: Colors.white.withValues(alpha: .18)),
++                    FractionallySizedBox(
++                      alignment: Alignment.centerLeft,
++                      widthFactor: fill,
++                      child: ColoredBox(color: changed ? VyseColors.accent : Colors.white),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++          const SizedBox(width: 10),
++          SizedBox(
++            width: 42,
++            child: Text(
++              '$value%',
++              textAlign: TextAlign.right,
++              style: TextStyle(
++                fontSize: 12.5,
++                fontWeight: FontWeight.w700,
++                color: changed ? VyseColors.accent : Colors.white,
++                fontFeatures: const [FontFeature.tabularFigures()],
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
 diff --git a/lib/screens/profile/profile_page.dart b/lib/screens/profile/profile_page.dart
 index 129c891..df99976 100644
 --- a/lib/screens/profile/profile_page.dart
@@ -10567,12 +11214,166 @@ index f8eefd9..32bbf67 100644
  // The window's delegate is the window_manager plugin's object, and it leaves one question
  // unanswered: what full screen should hide. This answers it the way upstream's own window does:
  // the menu bar, the title bar and the Dock all stay out of the way until the pointer goes to
+diff --git a/macos/Runner/MpvPlayer/MpvPlayerCore.swift b/macos/Runner/MpvPlayer/MpvPlayerCore.swift
+index 84746d6..7c6d518 100644
+--- a/macos/Runner/MpvPlayer/MpvPlayerCore.swift
++++ b/macos/Runner/MpvPlayer/MpvPlayerCore.swift
+@@ -1,5 +1,6 @@
+ import AVFoundation
+ import Cocoa
++import CoreImage
+ import Libmpv
+ import QuartzCore
+ 
+@@ -43,6 +44,10 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+   /// The viewer's zoom, kept so the display layer gets it back after PiP,
+   /// which shows the whole picture.
+   private var videoZoomScale = 1.0
++  /// Viewer brightness percentage (50–200, 100 = normal). Applied with Core Image
++  /// on the display layer only when away from 100%, keeping passthrough untouched
++  /// at the default setting.
++  private var videoBrightnessPercent = 100.0
+ 
+   /// True while any reason (occlusion, screen sleep) requires the layer hidden.
+   private var hasLayerHideReason: Bool {
+@@ -188,6 +193,7 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+     setContainerHidden(!visible || hasLayerHideReason)
+     if visible {
+       recoverDisplayLayerIfNeeded()
++      applyVideoBrightness()
+     }
+     MpvLog.debug("[MpvPlayerCore] setVisible(\(visible), restoreOnWindowVisible: \(restoreOnWindowVisible))")
+   }
+@@ -254,6 +260,50 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+     }
+   }
+ 
++  func setVideoBrightness(_ percent: Double) {
++    let clamped = min(max(percent, 50.0), 200.0)
++    DispatchQueue.main.async { [weak self] in
++      guard let self else { return }
++      self.videoBrightnessPercent = clamped
++      self.applyVideoBrightness()
++    }
++  }
++
++  private func applyVideoBrightness() {
++    guard let containerLayer, let videoLayer, videoLayer.superlayer === containerLayer else { return }
++    let active = abs(videoBrightnessPercent - 100.0) >= 0.5
++    withoutLayerAnimations {
++      if !active {
++        videoLayer.filters = nil
++        window?.contentView?.layerUsesCoreImageFilters = false
++        return
++      }
++      window?.contentView?.layerUsesCoreImageFilters = true
++      var filters: [CIFilter] = []
++      if videoBrightnessPercent > 100.0 {
++        let t = (videoBrightnessPercent - 100.0) / 100.0
++        if let gamma = CIFilter(name: "CIGammaAdjust") {
++          gamma.setDefaults()
++          gamma.setValue(1.0 - t * 0.42, forKey: "inputPower")
++          filters.append(gamma)
++        }
++        if let exposure = CIFilter(name: "CIExposureAdjust") {
++          exposure.setDefaults()
++          exposure.setValue(t * 1.15, forKey: kCIInputEVKey)
++          filters.append(exposure)
++        }
++      } else {
++        let t = (100.0 - videoBrightnessPercent) / 50.0
++        if let exposure = CIFilter(name: "CIExposureAdjust") {
++          exposure.setDefaults()
++          exposure.setValue(-t * 1.35, forKey: kCIInputEVKey)
++          filters.append(exposure)
++        }
++      }
++      videoLayer.filters = filters.isEmpty ? nil : filters
++    }
++  }
++
+   /// Hands the display layer and vo_avfoundation's OSD layer beside it to the
+   /// PiP window, which sizes them from then on. They leave unzoomed: PiP
+   /// shows the whole picture.
+@@ -262,6 +312,7 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+     withoutLayerAnimations {
+       containerLayer.masksToBounds = false
+       videoLayer?.transform = CATransform3DIdentity
++      videoLayer?.filters = nil
+       layers.forEach { $0.removeFromSuperlayer() }
+     }
+     return layers
+@@ -278,6 +329,7 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+       attachContainerLayer(to: contentLayer, frame: contentView.bounds)
+     }
+     applyVideoZoom()
++    applyVideoBrightness()
+     recoverDisplayLayerIfNeeded()
+   }
+ 
+@@ -311,8 +363,18 @@ class MpvPlayerCore: MpvPlayerCoreBase {
+     // torn down can stop the display for good: WindowServer's watchdog
+     // fires and the Mac panics (upstream issue 2823).
+     setContainerHidden(true)
++    let hostView = window?.contentView
+     let container = containerLayer
+     let layer = videoLayer
++    if Thread.isMainThread {
++      layer?.filters = nil
++      hostView?.layerUsesCoreImageFilters = false
++    } else {
++      DispatchQueue.main.async {
++        layer?.filters = nil
++        hostView?.layerUsesCoreImageFilters = false
++      }
++    }
+     disposeSharedState(destroySynchronously: false) {
+       DispatchQueue.main.asyncAfter(deadline: .now() + Self.layerRetireDelay) {
+         layer?.removeFromSuperlayer()
+diff --git a/macos/Runner/MpvPlayer/MpvPlayerPlugin.swift b/macos/Runner/MpvPlayer/MpvPlayerPlugin.swift
+index 030d12d..fa053d8 100644
+--- a/macos/Runner/MpvPlayer/MpvPlayerPlugin.swift
++++ b/macos/Runner/MpvPlayer/MpvPlayerPlugin.swift
+@@ -112,6 +112,9 @@ class MpvPlayerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, MpvPluginS
+     case "setVideoZoom":
+       handleSetVideoZoom(call: call, result: result)
+ 
++    case "setVideoBrightness":
++      handleSetVideoBrightness(call: call, result: result)
++
+     case "setLogLevel":
+       handleSetLogLevel(call: call, result: result)
+ 
+@@ -137,6 +140,23 @@ class MpvPlayerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, MpvPluginS
+     }
+   }
+ 
++  private func handleSetVideoBrightness(call: FlutterMethodCall, result: @escaping FlutterResult) {
++    let rawPercent = (call.arguments as? [String: Any])?["percent"]
++    let percent: Double?
++    switch rawPercent {
++    case let value as Double: percent = value
++    case let value as NSNumber: percent = value.doubleValue
++    case let value as String: percent = Double(value)
++    default: percent = nil
++    }
++    guard let percent else {
++      result(FlutterError(code: "INVALID_ARGS", message: "setVideoBrightness requires percent", details: nil))
++      return
++    }
++    playerCore?.setVideoBrightness(percent)
++    result(nil)
++  }
++
+   private func ensurePipController() -> MpvPipController {
+     if let existing = pipController { return existing }
+     let controller = MpvPipController()
 diff --git a/test/defaults_test.dart b/test/defaults_test.dart
 new file mode 100644
-index 0000000..7d18051
+index 0000000..3eba5ad
 --- /dev/null
 +++ b/test/defaults_test.dart
-@@ -0,0 +1,1773 @@
+@@ -0,0 +1,1865 @@
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
 +import 'package:flutter_test/flutter_test.dart';
@@ -10594,6 +11395,7 @@ index 0000000..7d18051
 +import 'package:vyse_tv/screens/player/player_episodes.dart';
 +import 'package:vyse_tv/screens/player/player_menus.dart';
 +import 'package:vyse_tv/screens/player/tv_menus.dart';
++import 'package:vyse_tv/screens/player/video_brightness.dart';
 +import 'package:vyse_tv/screens/search/search_page.dart' show SearchFilterBar;
 +
 +sub.SubtitleTrack _track(
@@ -12293,6 +13095,97 @@ index 0000000..7d18051
 +      await tester.tap(find.text('Ask'));
 +      await tester.pumpAndSettle();
 +      expect(asked?.peerId, alexFriend.peerId);
++    });
++  });
++
++  group('Video Brightness', () {
++    test('clamps brightness range and maps to mpv brightness/gamma and fallback tint', () {
++      expect(clampVideoBrightness(20), 50);
++      expect(clampVideoBrightness(100), 100);
++      expect(clampVideoBrightness(250), 200);
++
++      expect(videoBrightnessMpvProps(100), (brightness: 0, gamma: 0));
++
++      final boosted = videoBrightnessMpvProps(150);
++      expect(boosted.brightness, greaterThan(0));
++      expect(boosted.gamma, greaterThan(boosted.brightness));
++
++      final maxBoost = videoBrightnessMpvProps(200);
++      expect(maxBoost.brightness, 25);
++      expect(maxBoost.gamma, 55);
++
++      final dimmed = videoBrightnessMpvProps(50);
++      expect(dimmed.brightness, lessThan(0));
++      expect(dimmed.gamma, lessThan(0));
++
++      expect(videoBrightnessOverlayTint(100), isNull);
++      expect(videoBrightnessOverlayTint(60), isNotNull);
++      expect(videoBrightnessOverlayTint(160), isNotNull);
++    });
++
++    test('AppSettings.videoBrightness defaults to 100, persists, and clamps invalid stored values', () async {
++      AppSettings.videoBrightness.value = AppSettings.videoBrightness.fallback;
++      SharedPreferences.setMockInitialValues({});
++      await AppSettings.initialize();
++      expect(AppSettings.videoBrightness.value, 100);
++
++      SharedPreferences.setMockInitialValues({'device.brightness': 999});
++      await AppSettings.initialize();
++      expect(AppSettings.videoBrightness.value, 200);
++
++      SharedPreferences.setMockInitialValues({'device.brightness': 10});
++      await AppSettings.initialize();
++      expect(AppSettings.videoBrightness.value, 50);
++
++      AppSettings.videoBrightness.set(145);
++      expect(AppSettings.videoBrightness.value, 145);
++      AppSettings.videoBrightness.set(100);
++    });
++
++    testWidgets('VideoBrightnessPopover adjusts presets, steppers, reset, and renders HUD', (tester) async {
++      var level = 100;
++      var closed = false;
++
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: ThemeData.dark(),
++          home: Scaffold(
++            body: StatefulBuilder(
++              builder: (context, setLocal) => Column(
++                mainAxisSize: MainAxisSize.min,
++                children: [
++                  VideoBrightnessPopover(
++                    percent: level,
++                    onChanged: (next) => setLocal(() => level = next),
++                    onClose: () => closed = true,
++                  ),
++                  VideoBrightnessHud(percent: level),
++                ],
++              ),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++
++      expect(find.text('Reset'), findsNothing);
++      await tester.tap(find.text('160%'));
++      await tester.pumpAndSettle();
++      expect(level, 160);
++      expect(find.text('Reset'), findsOneWidget);
++
++      await tester.tap(find.byIcon(Icons.add_rounded));
++      await tester.pumpAndSettle();
++      expect(level, 165);
++
++      await tester.tap(find.text('Reset'));
++      await tester.pumpAndSettle();
++      expect(level, 100);
++      expect(find.text('Reset'), findsNothing);
++
++      await tester.tap(find.byIcon(Icons.close_rounded));
++      await tester.pumpAndSettle();
++      expect(closed, isTrue);
 +    });
 +  });
 +}
