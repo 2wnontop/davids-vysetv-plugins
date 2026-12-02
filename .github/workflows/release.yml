@@ -96,7 +96,7 @@ jobs:
 
   macos:
     name: macOS Universal (.dmg)
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -104,6 +104,13 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Caches/CocoaPods
+          key: macos-spm-pods-${{ env.FLUTTER_VERSION }}
+          restore-keys: macos-spm-pods-
       - name: Prepare patched VyseTV
         run: |
           git clone --depth 1 "$UPSTREAM_URL" "$RUNNER_TEMP/VyseTV"
@@ -134,14 +141,21 @@ jobs:
           codesign --force --sign - "$UD/vyse-usenet"
           flutter pub get
           flutter build macos --config-only --release
-          xcodebuild -resolvePackageDependencies -workspace macos/Runner.xcworkspace -scheme Runner
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -workspace macos/Runner.xcworkspace -scheme Runner; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            echo "SwiftPM resolve failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
           flutter build macos --release
           mkdir -p dmg-staging "$RUNNER_TEMP/out"
           cp -R build/macos/Build/Products/Release/VyseTV.app dmg-staging/
           ln -s /Applications dmg-staging/Applications
           for attempt in 1 2 3 4 5; do
             rm -f "$RUNNER_TEMP/out/VyseTV-plugins-macos.dmg"
-            if hdiutil create -format ULMO -srcfolder dmg-staging -volname "VyseTV" "$RUNNER_TEMP/out/VyseTV-plugins-macos.dmg"; then
+            if hdiutil create -format ULFO -srcfolder dmg-staging -volname "VyseTV" "$RUNNER_TEMP/out/VyseTV-plugins-macos.dmg"; then
               break
             fi
             [ "$attempt" -eq 5 ] && exit 1
@@ -155,7 +169,7 @@ jobs:
 
   ios:
     name: iOS Unsigned (.ipa)
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -163,6 +177,13 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Caches/CocoaPods
+          key: ios-spm-pods-${{ env.FLUTTER_VERSION }}
+          restore-keys: ios-spm-pods-
       - name: Prepare patched VyseTV
         run: |
           git clone --depth 1 "$UPSTREAM_URL" "$RUNNER_TEMP/VyseTV"
@@ -179,7 +200,14 @@ jobs:
           unzip -q packages/vyse_usenet/binaries/vyse-usenet-ios-arm64.xcframework.zip -d packages/vyse_usenet/ios/
           flutter pub get
           flutter build ios --config-only --release --no-codesign
-          xcodebuild -resolvePackageDependencies -workspace ios/Runner.xcworkspace -scheme Runner
+          for attempt in 1 2 3; do
+            if xcodebuild -resolvePackageDependencies -workspace ios/Runner.xcworkspace -scheme Runner; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            echo "SwiftPM resolve failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
           flutter build ios --release --no-codesign
           bash packages/vyse_usenet/tool/one_go_runtime.sh build/ios/iphoneos/Runner.app
           mkdir -p Payload "$RUNNER_TEMP/out"
