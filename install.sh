@@ -9,7 +9,7 @@ VYSE_DIR="${VYSE_DIR:-/tmp/VyseTV}"
 FLUTTER_VERSION="${FLUTTER_VERSION:-3.47.1}"
 FLUTTER_DIR="${FLUTTER_DIR:-/tmp/flutter-${FLUTTER_VERSION}}"
 
-ALL_PLUGINS=(defaults previous-episodes)
+ALL_PLUGINS=(defaults)
 
 SCRIPT_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
@@ -35,7 +35,7 @@ OR/AND/NOT Discover genre filters). Your watch history, settings, and addons
 are not touched.
 
 Options:
-  --only <name>        Install only specific plugin(s): defaults, previous-episodes
+  --only <name>        Install only specific plugin(s): defaults
                        (can be repeated or comma-separated)
   --ipa                Build an unsigned iOS .ipa for sideloading (macOS only)
   --ipa-out <path>     Output path for the .ipa (default: ./VyseTV-plugins-unsigned.ipa)
@@ -51,7 +51,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --only)
       shift
-      [ $# -gt 0 ] || { echo "--only requires a plugin name (defaults, previous-episodes)" >&2; exit 1; }
+      [ $# -gt 0 ] || { echo "--only requires a plugin name (defaults)" >&2; exit 1; }
       IFS=',' read -r -a _parts <<< "$1"
       for _p in "${_parts[@]}"; do
         [ -n "$_p" ] && SELECTED_PLUGINS+=("$_p")
@@ -79,8 +79,8 @@ if [ "${#SELECTED_PLUGINS[@]}" -eq 0 ]; then
 else
   for _p in "${SELECTED_PLUGINS[@]}"; do
     case "$_p" in
-      defaults|previous-episodes) ;;
-      *) echo "Unknown plugin: $_p (valid: defaults, previous-episodes)" >&2; exit 1 ;;
+      defaults) ;;
+      *) echo "Unknown plugin: $_p (valid: defaults)" >&2; exit 1 ;;
     esac
   done
 fi

@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$AllPlugins     = @("defaults", "previous-episodes")
+$AllPlugins     = @("defaults")
 $UpstreamUrl    = if ($env:UPSTREAM_URL)    { $env:UPSTREAM_URL }    else { "https://github.com/ayman700-UX/VyseTV.git" }
 $UpstreamBranch = if ($env:UPSTREAM_BRANCH) { $env:UPSTREAM_BRANCH } else { "main" }
 $RepoRaw        = if ($env:REPO_RAW)        { $env:REPO_RAW }        else { "https://raw.githubusercontent.com/2wnontop/davids-vysetv-plugins/main" }
